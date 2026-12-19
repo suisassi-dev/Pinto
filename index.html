@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<title>Pinto</title>
+<meta name="claude:search" content="Pinto è un'app per iPad per dipingere texture a mano su modelli 3D low e mid poly in formato OBJ, con Apple Pencil. Dipingi direttamente sulla mesh i canali PBR colore, rugosità, metallo, altezza ed emissione, con livelli di pittura e di riempimento, maschere generate da curvatura e occlusione, mirror, stencil, clona, sfumino e linee rette. Esporta mappe PNG, pacchetto OBJ e GLB per Blender, Godot e three.js. Interfaccia scura in stile Substance Painter, Ucupaint, Nomad Sculpt o Procreate 3D.">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Pinto">
+<meta name="theme-color" content="#141518">
+<style>
+:root{--bg:#141518;--panel:#1c1e22;--ctl:#272a30;--ctl2:#33373e;--line:#31353c;--ink:#ece8e2;--mute:#999da5;--acc:#ff8a1f;--accInk:#1d1003;color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:14px/1.4 -apple-system,system-ui,"Segoe UI",Roboto,sans-serif;overflow:hidden;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent}
+button,select,input{font:inherit;color:inherit}
+button{background:var(--ctl);border:0;border-radius:9px;min-height:36px;padding:0 12px;cursor:pointer}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+button.on{background:var(--acc);color:var(--accInk)}
+button:disabled{opacity:.4}
+svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+select{background:var(--ctl);border:0;border-radius:9px;min-height:34px;padding:0 8px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+#app{position:fixed;inset:0;display:grid;grid-template-rows:auto 1fr;grid-template-columns:auto 1fr auto;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+#top{grid-column:1/-1;display:flex;align-items:center;gap:6px;padding:8px 10px;background:var(--panel);border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none}
+#top::-webkit-scrollbar{display:none}
+.brand{display:flex;align-items:center;gap:7px;font-weight:800;font-size:18px;letter-spacing:-.03em;margin-right:6px;white-space:nowrap}
+.brand i{width:20px;height:20px;border-radius:50% 50% 50% 8px;background:var(--acc);display:block;transform:rotate(-45deg)}
+#top .sep{width:1px;height:26px;background:var(--line);margin:0 4px;flex:none}
+#top button,#top select{display:flex;align-items:center;gap:6px;white-space:nowrap;flex:none}
+#top .sp{flex:1}
+.ib{width:40px;padding:0;justify-content:center}
+.lbl{color:var(--mute);font-size:12px;flex:none}
+.pop{position:fixed;z-index:50;background:var(--ctl);border:1px solid var(--line);border-radius:12px;padding:6px;display:none;flex-direction:column;min-width:240px;box-shadow:0 12px 40px #0009}
+.pop.open{display:flex}
+.pop button{background:none;text-align:left;justify-content:flex-start;min-height:42px}
+.pop button:hover{background:var(--ctl2)}
+.pop small{color:var(--mute);padding:4px 12px 2px;max-width:260px}
+</style>
+<div id="app">
+<header id="top">
+  <div class="brand"><i></i>Pinto</div>
+  <button data-pop="popImport"><svg viewBox="0 0 24 24"><path d="M12 15V3M7 8l5-5 5 5M4 15v5h16v-5"/></svg>Importa</button>
+  <button data-pop="popExport"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 15v5h16v-5"/></svg>Esporta</button>
+  <div class="sep"></div>
+  <button class="ib" id="bUndo" title="Annulla (tocco a due dita)"><svg viewBox="0 0 24 24"><path d="M4 9h11a5 5 0 0 1 0 10H9M4 9l4-4M4 9l4 4"/></svg></button>
+  <button class="ib" id="bRedo" title="Ripeti (tocco a tre dita)"><svg viewBox="0 0 24 24"><path d="M20 9H9a5 5 0 0 0 0 10h6M20 9l-4-4M20 9l-4 4"/></svg></button>
+  <div class="sep"></div>
+  <button id="bView" title="Vista 3D / UV (Tab)">3D</button>
+  <button id="bLit" class="on" title="Luce PBR">Luce</button>
+  <button id="bWire" title="Wireframe">Wire</button>
+  <select id="selViewCh" title="Anteprima canale">
+    <option value="0">Finale</option><option value="1">Colore</option><option value="2">Rugosità</option><option value="3">Metallo</option><option value="4">Altezza</option><option value="5">Emissione</option><option value="6">Maschera livello</option>
+  </select>
+  <button id="bFrame" class="ib" title="Inquadra (F)"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/><circle cx="12" cy="12" r="3"/></svg></button>
+  <div class="sep"></div>
+  <span class="lbl">Mirror</span>
+  <button class="ib mir" data-ax="0">X</button>
+  <button class="ib mir" data-ax="1">Y</button>
+  <button class="ib mir" data-ax="2">Z</button>
+  <div class="sp"></div>
+  <button class="ib" id="bHelp" title="Aiuto rapido">?</button>
+  <button class="ib" id="bPanel" title="Pannello"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg></button>
+</header>
+<div class="pop" id="popImport">
+  <button id="iObj">Modello .obj</button>
+  <button id="iTex">Immagine → nuovo livello (canale attivo)</button>
+  <button id="iProj">Apri progetto .json</button>
+  <small>Gruppi e oggetti dell'OBJ diventano “parti” selezionabili per maschere e riempimenti.</small>
+</div>
+<div class="pop" id="popExport">
+  <button id="eTex">Mappa colore PNG</button>
+  <button id="eZip">Pacchetto .zip (OBJ + MTL + mappe PBR + GLB)</button>
+  <button id="eProj">Salva progetto .json</button>
+  <small>Il pacchetto contiene colore, rugosità, metallo, ORM, altezza, normal ed emissione dei canali usati.</small>
+</div>
+<input type="file" id="fObj" hidden>
+<input type="file" id="fTex" accept="image/*" hidden>
+<input type="file" id="fProj" hidden>
+<input type="file" id="fStencil" accept="image/*" hidden>
+<input type="file" id="fTip" accept="image/*" hidden>
+
+<style>
+#rail{grid-row:2;display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 8px;background:var(--panel);border-right:1px solid var(--line);overflow-y:auto;scrollbar-width:none}
+#rail .tool{width:48px;height:48px;padding:0;display:grid;place-items:center;border-radius:12px;flex:none}
+#rail .tool svg{width:24px;height:24px}
+.vs{position:relative;width:34px;height:140px;border-radius:17px;background:var(--ctl);touch-action:none;margin-top:6px;flex:none;overflow:hidden}
+.vs .fill{position:absolute;left:0;right:0;bottom:0;background:var(--ctl2)}
+.vs .knob{position:absolute;left:3px;right:3px;height:6px;border-radius:3px;background:var(--ink)}
+.vs span{position:absolute;left:0;right:0;top:6px;text-align:center;font-size:11px;font-weight:600;pointer-events:none}
+.vs i{position:absolute;left:0;right:0;bottom:6px;text-align:center;font-size:10px;font-style:normal;color:var(--mute);pointer-events:none}
+#swatch{width:44px;height:44px;border-radius:50%;border:3px solid var(--ctl2);margin-top:6px;flex:none;padding:0}
+#tgtBadge{font-size:10px;color:var(--mute);text-align:center;flex:none}
+</style>
+<nav id="rail">
+  <button class="tool on" data-tool="brush" title="Pennello (B)"><svg viewBox="0 0 24 24"><path d="M4 20c3 0 5-1.5 5-4 0-1.5-1-2.5-2.5-2.5S4 15 4 17v3zM9.5 13.5 19 4l1 1-9.5 9.5"/></svg></button>
+  <button class="tool" data-tool="eraser" title="Gomma (E) — su maschera nasconde"><svg viewBox="0 0 24 24"><path d="M4 16l9-9 6 6-5 5H7zM10 10l6 6M12 21h8"/></svg></button>
+  <button class="tool" data-tool="smudge" title="Sfumino (S)"><svg viewBox="0 0 24 24"><path d="M8 21v-6l-2.5-2.5a1.5 1.5 0 0 1 2-2.2L9 12V5a1.5 1.5 0 0 1 3 0v6l4.5 1c1.5.4 2.5 1.5 2.3 3.2L18 21"/></svg></button>
+  <button class="tool" data-tool="blur" title="Sfoca (R)"><svg viewBox="0 0 24 24"><path d="M12 3c4 5 6 8 6 11a6 6 0 0 1-12 0c0-3 2-6 6-11z"/><path d="M9.5 15a2.5 2.5 0 0 0 2.5 2.5"/></svg></button>
+  <button class="tool" data-tool="clone" title="Clona (C)"><svg viewBox="0 0 24 24"><path d="M9 3h6v6l2 3H7l2-3zM5 14h14v3H5zM7 21h10"/></svg></button>
+  <button class="tool" data-tool="fill" title="Riempi (G)"><svg viewBox="0 0 24 24"><path d="M4 11l7-7 7 7-7 7zM4 11h14M20 15s2 2.6 2 4a2 2 0 0 1-4 0c0-1.4 2-4 2-4z"/></svg></button>
+  <button class="tool" data-tool="picker" title="Contagocce (I) — o tieni premuto col dito"><svg viewBox="0 0 24 24"><path d="M14 4.5l5.5 5.5-2 2L12 6.5zM12.5 8.5 5 16v3h3l7.5-7.5"/></svg></button>
+  <div class="vs" id="vsSize"><div class="fill"></div><div class="knob"></div><span></span><i>dim</i></div>
+  <div class="vs" id="vsOp"><div class="fill"></div><div class="knob"></div><span></span><i>opac</i></div>
+  <button id="swatch" title="Colore rapido HSB (Q)"></button>
+  <div id="tgtBadge">Colore</div>
+</nav>
+
+<style>
+#stage{grid-row:2;position:relative;overflow:hidden;background:#26292e}
+#view{position:absolute;inset:0;width:100%;height:100%;touch-action:none;display:block}
+#stencilImg{position:absolute;left:0;top:0;transform-origin:50% 50%;pointer-events:none;display:none;outline:1px dashed #fff8}
+#ring{position:absolute;left:0;top:0;border:1.5px solid #fff;box-shadow:0 0 0 1px #0008;border-radius:50%;pointer-events:none;display:none}
+#lazyDot{position:absolute;width:6px;height:6px;margin:-3px 0 0 -3px;border-radius:50%;background:var(--acc);pointer-events:none;display:none}
+#cloneMark{position:absolute;width:26px;height:26px;margin:-13px 0 0 -13px;pointer-events:none;display:none}
+#cloneMark::before,#cloneMark::after{content:"";position:absolute;background:var(--acc);box-shadow:0 0 0 1px #000a}
+#cloneMark::before{left:12px;top:0;width:2px;height:26px}#cloneMark::after{top:12px;left:0;height:2px;width:26px}
+#hud{position:absolute;left:12px;bottom:12px;display:flex;gap:8px;flex-wrap:wrap;pointer-events:none}
+#hud span{background:#000a;border-radius:8px;padding:5px 9px;font-size:12px;color:#ddd}
+#toast{position:absolute;left:50%;top:14px;transform:translateX(-50%);background:#000d;padding:9px 16px;border-radius:20px;font-size:13px;opacity:0;transition:opacity .25s;pointer-events:none;white-space:nowrap}
+#toast.show{opacity:1}
+#drop{position:absolute;inset:0;border:3px dashed var(--acc);display:none;place-items:center;font-size:18px;background:#0008}
+#hsb{position:absolute;left:12px;bottom:60px;z-index:30;background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:12px;display:none;box-shadow:0 16px 50px #000a;width:262px}
+#hsb.open{display:block}
+#hsbC{width:236px;height:236px;display:block;touch-action:none;margin:0 auto}
+#hsb .r{display:flex;gap:8px;align-items:center;margin-top:8px}
+#hsb input[type=text]{flex:1;background:var(--ctl);border:0;border-radius:8px;padding:8px;font-variant-numeric:tabular-nums;-webkit-user-select:text;user-select:text}
+#hsb .cur{width:36px;height:36px;border-radius:9px;flex:none;border:2px solid #0006}
+#help{position:absolute;inset:0;z-index:40;background:#000c;display:none;place-items:center;padding:20px}
+#help.open{display:grid}
+#help div{background:var(--panel);border-radius:16px;padding:18px 22px;max-width:620px;max-height:100%;overflow:auto;border:1px solid var(--line)}
+#help h2{margin:0 0 8px;font-size:20px}
+#help table{border-collapse:collapse;width:100%;font-size:13.5px}
+#help td{padding:5px 8px;border-top:1px solid var(--line);vertical-align:top}
+#help td:first-child{color:var(--acc);white-space:nowrap;font-weight:600}
+</style>
+<main id="stage">
+  <canvas id="view"></canvas>
+  <img id="stencilImg" alt="">
+  <div id="ring"></div>
+  <div id="lazyDot"></div>
+  <div id="cloneMark"></div>
+  <div id="hud"><span id="hudModel">Sfera demo</span><span id="hudTool">Pennello</span></div>
+  <div id="toast"></div>
+  <div id="drop">Rilascia .obj, immagine o progetto</div>
+  <div id="hsb">
+    <canvas id="hsbC" width="472" height="472"></canvas>
+    <div class="r"><div class="cur" id="hsbCur"></div><input type="text" id="hsbHex" maxlength="7" spellcheck="false" aria-label="Esadecimale"></div>
+    <div class="r" id="hsbValRow"><span class="lbl" style="width:46px">Valore</span><input type="range" id="hsbVal" min="0" max="1" step=".01" style="flex:1;accent-color:var(--acc)"><output id="hsbValOut" class="lbl"></output></div>
+    <div class="sw" id="hsbRecent"></div>
+  </div>
+  <div id="help"><div>
+    <h2>Pinto · aiuto rapido</h2>
+    <table>
+      <tr><td>Pencil</td><td>Dipinge. Fermati a fine tratto ~½ s: diventa una linea retta, poi regoli l'estremo.</td></tr>
+      <tr><td>1 dito</td><td>Ruota (in vista UV: sposta). Tieni premuto: contagocce.</td></tr>
+      <tr><td>2 dita</td><td>Sposta e zoom. Tocco rapido: annulla.</td></tr>
+      <tr><td>3 dita</td><td>Tocco rapido: ripeti.</td></tr>
+      <tr><td>Pallino colore</td><td>Selettore HSB rapido, esadecimale, colori recenti; sui canali R/M/A regola il valore.</td></tr>
+      <tr><td>Dipingi su</td><td>Scegli il canale del livello: Colore, Rugosità, Metallo, Altezza, Emissione o Maschera.</td></tr>
+      <tr><td>Maschera</td><td>Pennello mostra, Gomma nasconde. Generabile da bordi, cavità, AO o parte.</td></tr>
+      <tr><td>Tastiera</td><td>B E S R C G I strumenti · [ ] dimensione · Q colore · X mirror · F inquadra · Tab UV · ⌘Z / ⇧⌘Z · Maiusc+clic linea dal tratto precedente · Alt+clic sorgente clona</td></tr>
+    </table>
+    <p class="note" style="margin-top:12px">La guida completa con tutorial è nel documento “Pinto v0.2 — Guida e tutorial”. Tocca fuori per chiudere.</p>
+  </div></div>
+</main>
+
+<style>
+#panel{grid-row:2;width:316px;background:var(--panel);border-left:1px solid var(--line);overflow-y:auto;-webkit-overflow-scrolling:touch;padding-bottom:40px}
+#panel.hide{display:none}
+#panel section{border-bottom:1px solid var(--line)}
+#panel section[hidden]{display:none}
+.hd{margin:0;font-size:13px;font-weight:700;display:flex;align-items:center;gap:8px;padding:12px 14px;cursor:pointer;min-height:44px}
+.hd em{font-style:normal;font-weight:500;color:var(--mute);font-size:12px;margin-left:auto;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hd .chev{width:16px;height:16px;transition:transform .15s;color:var(--mute)}
+section.closed .chev{transform:rotate(-90deg)}
+section.closed .bd{display:none}
+.bd{padding:0 14px 14px}
+.row{display:flex;align-items:center;gap:8px;margin:7px 0}
+.row label,.row .k{flex:0 0 92px;color:var(--mute);font-size:12.5px}
+.row input[type=range]{flex:1;accent-color:var(--acc);height:28px}
+.row output{width:40px;text-align:right;font-size:12px;font-variant-numeric:tabular-nums;color:var(--mute)}
+.row input[type=color]{flex:1;height:34px;border:0;background:none;padding:0}
+.row select{flex:1}
+.seg{display:flex;background:var(--ctl);border-radius:9px;padding:2px;gap:2px;flex:1;flex-wrap:wrap}
+.seg button{flex:1;min-height:32px;background:none;font-size:12.5px;padding:0 6px}
+.seg button.on{background:var(--ctl2);color:var(--ink);box-shadow:inset 0 -2px 0 var(--acc)}
+.chk{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:6px 0;font-size:13px}
+.chk input{appearance:none;-webkit-appearance:none;width:42px;height:26px;border-radius:13px;background:var(--ctl2);position:relative;flex:none;cursor:pointer;transition:background .15s}
+.chk input::after{content:"";position:absolute;left:3px;top:3px;width:20px;height:20px;border-radius:50%;background:#ddd;transition:transform .15s}
+.chk input:checked{background:var(--acc)}.chk input:checked::after{transform:translateX(16px)}
+.grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.tile{aspect-ratio:1;padding:0;border-radius:10px;background:#0e0f11;border:2px solid transparent;display:grid;place-items:center;overflow:hidden;position:relative}
+.tile canvas{width:100%;height:100%}
+.tile.on{border-color:var(--acc);background:#0e0f11}
+.preset{aspect-ratio:auto;height:46px;display:block}
+.preset span{position:absolute;left:4px;top:3px;font-size:10.5px;line-height:1;padding:3px 5px;border-radius:5px;background:#0e0f11d9;color:#ddd}
+.grid.p2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.sw{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.sw button{width:30px;height:30px;min-height:0;padding:0;border-radius:8px;border:2px solid #0006}
+#colorIn{width:100%;height:46px;border:0;border-radius:10px;padding:0;background:none;cursor:pointer}
+.btns{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.btns button{flex:1 1 auto;min-height:34px;font-size:12.5px}
+#segTarget{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+#layers{display:flex;flex-direction:column;gap:4px;margin-top:8px}
+.layer{display:flex;align-items:center;gap:6px;background:var(--ctl);border-radius:10px;padding:4px;border:2px solid transparent}
+.layer.on{border-color:var(--acc)}
+.layer canvas{width:38px;height:38px;border-radius:6px;background:#0e0f11;flex:none;border:2px solid transparent}
+.layer canvas.tg{border-color:var(--ink)}
+.layer .nm{flex:1;display:flex;flex-direction:column;gap:3px}
+.layer input{background:none;border:0;font-size:13px;padding:2px;min-width:0;width:100%}
+.layer .chs{display:flex;gap:3px}
+.layer .chs button{min-height:20px;height:20px;width:22px;padding:0;font-size:10.5px;font-weight:700;border-radius:5px;background:var(--ctl2);color:var(--mute)}
+.layer .chs button.on{background:var(--acc);color:var(--accInk)}
+.layer .kind{font-size:10px;color:var(--mute);margin-left:2px}
+.layer>button{min-height:32px;width:34px;padding:0;background:none;display:grid;place-items:center}
+.layer>button svg{width:18px;height:18px}
+.layer .off{opacity:.3}
+.note{font-size:12px;color:var(--mute);margin:6px 0 0}
+</style>
+<aside id="panel">
+  <section data-sec="color">
+    <h3 class="hd"><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>Colore <em id="hexOut"></em></h3>
+    <div class="bd">
+      <input type="color" id="colorIn" value="#e0523a">
+      <div class="row"><label>Valore R/M/A</label><input type="range" id="sValue" min="0" max="1" step=".01"><output></output></div>
+      <div class="sw" id="palette"></div>
+      <div class="note">Recenti</div>
+      <div class="sw" id="recent"></div>
+    </div>
+  </section>
+
+  <section data-sec="layers">
+    <h3 class="hd"><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>Livelli e canali <em id="layerInfo"></em></h3>
+    <div class="bd">
+      <div class="row"><span class="k">Dipingi su</span></div>
+      <div class="seg" id="segTarget"><button data-v="color">Colore</button><button data-v="rough">Rugos.</button><button data-v="metal">Metallo</button><button data-v="height">Altezza</button><button data-v="emit">Emiss.</button><button data-v="mask">Maschera</button></div>
+      <div id="layers"></div>
+      <div class="row"><label>Opacità</label><input type="range" id="sLOp" min="0" max="1" step=".01"><output></output></div>
+      <div class="row"><label>Fusione</label><select id="selBlend"><option value="normal">Normale</option><option value="multiply">Moltiplica</option><option value="add">Aggiungi</option><option value="screen">Scherma</option></select></div>
+      <label class="chk">Blocco alfa<input type="checkbox" id="cLock"></label>
+      <div class="btns">
+        <button id="lAdd">+ Pittura</button><button id="lAddFill">+ Riempimento</button><button id="lDup">Duplica</button>
+        <button id="lUp">Su</button><button id="lDown">Giù</button><button id="lMerge">Unisci giù</button>
+        <button id="lFill">Riempi canale</button><button id="lClear">Svuota canale</button><button id="lDel">Elimina</button>
+      </div>
+      <p class="note">Lettere C R M A E: canali attivi nel livello. Tocca la miniatura maschera per dipingerla.</p>
+    </div>
+  </section>
+
+  <section data-sec="mask">
+    <h3 class="hd"><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>Maschera livello <em id="maskInfo">nessuna</em></h3>
+    <div class="bd">
+      <div class="btns"><button id="mWhite">Nuova bianca</button><button id="mBlack">Nuova nera</button></div>
+      <div class="row"><span class="k">Genera da</span></div>
+      <div class="btns"><button id="mEdge">Bordi</button><button id="mCav">Cavità</button><button id="mAO">Occlusione AO</button><button id="mPart">Parte toccata</button><button id="mIsle">Isola UV toccata</button></div>
+      <div class="row"><label>Soglia</label><input type="range" id="sGenTh" min="-.6" max=".9" step=".01"><output></output></div>
+      <div class="row"><label>Larghezza bordo</label><input type="range" id="sEdgeW" min=".01" max="1" step=".01"><output></output></div>
+      <div class="row"><label>Irregolarità</label><input type="range" id="sEdgeIrr" min="0" max="1" step=".01"><output></output></div>
+      <label class="chk">Attiva<input type="checkbox" id="cMaskOn"></label>
+      <label class="chk">Inverti<input type="checkbox" id="cMaskInv"></label>
+      <div class="btns"><button id="mApply">Applica</button><button id="mDel">Elimina</button></div>
+      <p class="note">Bordi e Cavità usano gli spigoli vivi (oltre 25°) più la curvatura sulle mesh dense; Larghezza e Irregolarità valgono anche per la maschera del tratto. Le maschere generate restano dipingibili: Pennello mostra, Gomma nasconde. “Applica” la fonde nei canali del livello.</p>
+    </div>
+  </section>
+
+  <section data-sec="fillL" id="secFill" hidden>
+    <h3 class="hd"><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>Riempimento <em>livello non distruttivo</em></h3>
+    <div class="bd">
+      <div class="row"><span class="k">Tipo</span><div class="seg" id="segFillType"><button data-v="solid">Tinta</button><button data-v="noise">Rumore</button></div></div>
+      <div class="row"><label>Colore A</label><input type="color" id="fColA"></div>
+      <div class="row"><label>Colore B</label><input type="color" id="fColB"></div>
+      <div class="row"><label>Scala rumore</label><input type="range" id="fScale" min=".5" max="40" step=".1"><output></output></div>
+      <div class="row"><label>Contrasto</label><input type="range" id="fContrast" min="0" max="1" step=".01"><output></output></div>
+      <div class="row"><label>Seme</label><input type="range" id="fSeed" min="0" max="100" step="1"><output></output></div>
+      <div class="row"><label>Rugosità</label><input type="range" id="fRough" min="0" max="1" step=".01"><output></output></div>
+      <div class="row"><label>Metallo</label><input type="range" id="fMetal" min="0" max="1" step=".01"><output></output></div>
+      <div class="row"><label>Altezza</label><input type="range" id="fHeight" min="0" max="1" step=".01"><output></output></div>
+      <div class="row"><label>Rilievo rum.</label><input type="range" id="fHNoise" min="0" max="1" step=".01"><output></output></div>
+      <div class="row"><label>Emissione</label><input type="color" id="fEmit"></div>
+      <div class="btns"><button id="fRaster">Converti in pittura</button></div>
+      <p class="note">Attiva i canali con le lettere C R M A E sulla riga del livello. Il rumore è 3D sulla mesh: niente cuciture.</p>
+    </div>
+  </section>
+
+  <section data-sec="adj">
+    <h3 class="hd"><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>Regolazioni livello</h3>
+    <div class="bd">
+      <div class="row"><label>Tonalità</label><input type="range" id="aHue" min="-.5" max=".5" step=".01"><output></output></div>
+      <div class="row"><label>Saturazione</label><input type="range" id="aSat" min="0" max="2" step=".01"><output></output></div>
+      <div class="row"><label>Luminosità</label><input type="range" id="aVal" min="0" max="2" step=".01"><output></output></div>
+      <div class="btns"><button id="aReset">Azzera</button></div>
+    </div>
+  </section>
+
+  <section data-sec="presets">
+    <h3 class="hd"><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>Pennelli <em id="presetName"></em></h3>
+    <div class="bd">
+      <div class="grid p2" id="presets"></div>
+      <div class="btns"><button id="bSavePreset">Salva preset</button></div>
+    </div>
+  </section>
+
+  <section data-sec="tip">
+    <h3 class="hd"><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>Punta e tratto</h3>
+    <div class="bd">
+      <div class="grid" id="tips"></div>
+      <div class="btns"><button id="bTip">Importa punta (PNG)</button></div>
+      <div class="row"><label>Durezza</label><input type="range" id="sHard" min="0" max="1" step=".01"><output></output></div>
+      <div class="row"><label>Spaziatura</label><input type="range" id="sSpacing" min=".02" max="1" step=".01"><output></output></div>
+      <div class="row"><label>Flusso</label><input type="range" id="sFlow" min=".02" max="1" step=".01"><output></output></div>
+      <div class="row"><label>Rotazione</label><input type="range" id="sRot" min="0" max="360" step="1"><output></output></div>
+      <div class="row"><label>Jitter dim.</label><input type="range" id="sJitSize" min="0" max="1" step=".01"><output></output></div>
+      <div class="row"><label>Jitter rot.</label><input type="range" id="sJitRot" min="0" max="1" step=".01"><output></output></div>
+      <div class="row"><label>Stabilizza</label><input type="range" id="sStab" min="0" max=".95" step=".01"><output></output></div>
+      <div class="row"><label>Lazy (corda)</label><input type="range" id="sLazy" min="0" max="120" step="1"><output></output></div>
+      <label class="chk">Linea retta tenendo fermo<input type="checkbox" id="cQuick"></label>
+      <label class="chk">Segui direzione tratto<input type="checkbox" id="cFollow"></label>
+      <label class="chk">Accumulo (aerografo)<input type="checkbox" id="cAir"></label>
+      <label class="chk">Pressione → dimensione<input type="checkbox" id="cPressSize"></label>
+      <div class="row"><label>Dim. minima</label><input type="range" id="sMinSize" min="0" max="1" step=".01"><output></output></div>
+      <label class="chk">Pressione → opacità<input type="checkbox" id="cPressOp"></label>
+      <label class="chk">Azimut Pencil → rotazione<input type="checkbox" id="cPenRot"></label>
+    </div>
+  </section>
+
+  <section data-sec="proj">
+    <h3 class="hd"><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>Proiezione e limiti</h3>
+    <div class="bd">
+      <div class="row"><span class="k">Proiezione</span><div class="seg" id="segProj"><button data-v="view">Vista</button><button data-v="surf">Superficie</button></div></div>
+      <label class="chk">Occlusione (non dipinge dietro)<input type="checkbox" id="cOccl"></label>
+      <label class="chk">Solo facce rivolte a te<input type="checkbox" id="cFace"></label>
+      <div class="row"><span class="k">Maschera tratto</span><div class="seg" id="segCurv"><button data-v="0">Off</button><button data-v="1">Bordi</button><button data-v="2">Cavità</button><button data-v="3">AO</button></div></div>
+      <div class="row"><label>Soglia</label><input type="range" id="sCurvTh" min="-.6" max=".9" step=".01"><output></output></div>
+      <div class="row"><span class="k">Limita a</span><div class="seg" id="segLimit"><button data-v="none">Tutto</button><button data-v="part">Parte</button><button data-v="isle">Isola UV</button></div></div>
+      <label class="chk">Dipingi col dito<input type="checkbox" id="cFinger"></label>
+      <p class="note">“Limita a” blocca tratto e riempimento sulla parte o sull'isola UV dove inizi a dipingere.</p>
+    </div>
+  </section>
+
+  <section data-sec="clone" class="closed">
+    <h3 class="hd"><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>Clona</h3>
+    <div class="bd">
+      <div class="btns"><button id="bCloneSrc">Imposta sorgente</button></div>
+      <label class="chk">Allineato<input type="checkbox" id="cAligned" checked></label>
+      <p class="note">Tocca “Imposta sorgente”, poi tocca col Pencil il punto da copiare (mouse: Alt+clic). Copia quello che vedi a schermo, anche tra isole UV.</p>
+    </div>
+  </section>
+
+  <section data-sec="stencil" class="closed">
+    <h3 class="hd"><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>Stencil <em id="stInfo">nessuno</em></h3>
+    <div class="bd">
+      <div class="btns"><button id="bStLoad">Carica immagine</button><button id="bStEdit">Sposta / scala</button></div>
+      <label class="chk">Attivo<input type="checkbox" id="cStOn"></label>
+      <div class="row"><span class="k">Modo</span><div class="seg" id="segSt"><button data-v="mask">Maschera</button><button data-v="color">Colore</button></div></div>
+      <label class="chk">Inverti<input type="checkbox" id="cStInv"></label>
+      <label class="chk">Ripeti (tile)<input type="checkbox" id="cStRep"></label>
+      <div class="row"><label>Anteprima</label><input type="range" id="sStShow" min="0" max="1" step=".01"><output></output></div>
+      <div class="btns"><button id="bStReset">Centra</button></div>
+      <p class="note">Maschera: dipingi attraverso l'immagine. Colore: proietti la foto sulla mesh. In “Sposta”: un dito trascina, due dita scalano e ruotano.</p>
+    </div>
+  </section>
+
+  <section data-sec="mat" class="closed">
+    <h3 class="hd"><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>Materiale e canali base</h3>
+    <div class="bd">
+      <div class="row"><label>Rugosità base</label><input type="range" id="bRough" min="0" max="1" step=".01"><output></output></div>
+      <div class="row"><label>Metallo base</label><input type="range" id="bMetal" min="0" max="1" step=".01"><output></output></div>
+      <div class="row"><label>Forza rilievo</label><input type="range" id="bBump" min="0" max="3" step=".01"><output></output></div>
+      <div class="row"><label>Intens. emiss.</label><input type="range" id="bEmit" min="0" max="5" step=".05"><output></output></div>
+      <div class="btns"><button id="bAO">Calcola occlusione AO</button></div>
+      <p class="note">L'AO si calcola sui vertici con raggi sulla mesh: serve a maschere e limiti “AO”.</p>
+    </div>
+  </section>
+
+  <section data-sec="model" class="closed">
+    <h3 class="hd"><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>Modello <em id="modelInfo"></em></h3>
+    <div class="bd">
+      <div class="row"><label>Risoluzione</label><select id="selSize"><option>1024</option><option selected>2048</option><option>4096</option></select></div>
+      <div class="btns"><button id="bResize">Applica risoluzione</button><button id="bAutoUV">Rigenera UV automatici</button></div>
+      <div class="row"><label>Sfondo</label><input type="color" id="bgIn" value="#808080"></div>
+      <p class="note">Versione 0.2 · Pencil dipinge · 1 dito ruota · 2 dita sposta e zoom · tocco 2 dita annulla · 3 dita ripete.</p>
+    </div>
+  </section>
+</aside>
+</div>
+
+<script type="importmap">
+{"imports":{"three":"./vendor/three.module.min.js","three-mesh-bvh":"./vendor/three-mesh-bvh.module.js"}}
+</script>
+<script type="module" src="./app.js"></script>
+</body>
+</html>
