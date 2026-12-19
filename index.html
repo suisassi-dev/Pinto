@@ -81,7 +81,8 @@ select{background:var(--ctl);border:0;border-radius:9px;min-height:34px;padding:
 <input type="file" id="fTex" accept="image/*" hidden>
 <input type="file" id="fProj" hidden>
 <input type="file" id="fStencil" accept="image/*" hidden>
-<input type="file" id="fTip" accept="image/*" hidden>
+<input type="file" id="fTip" multiple hidden>
+<input type="file" id="fMat" hidden>
 
 <style>
 #rail{grid-row:2;display:flex;flex-direction:column;align-items:center;gap:6px;padding:10px 8px;background:var(--panel);border-right:1px solid var(--line);overflow-y:auto;scrollbar-width:none}
@@ -161,10 +162,12 @@ select{background:var(--ctl);border:0;border-radius:9px;min-height:34px;padding:
       <tr><td>3 dita</td><td>Tocco rapido: ripeti.</td></tr>
       <tr><td>Pallino colore</td><td>Selettore HSB rapido, esadecimale, colori recenti; sui canali R/M/A regola il valore.</td></tr>
       <tr><td>Dipingi su</td><td>Scegli il canale del livello: Colore, Rugosità, Metallo, Altezza, Emissione o Maschera.</td></tr>
+      <tr><td>Materiali</td><td>Tocca un materiale: crea un livello procedurale con usura e sporco; regola i parametri in “Materiale del livello”.</td></tr>
+      <tr><td>Pennelli</td><td>Importa .abr di Photoshop, .brushset/.brush di Procreate (forma e grana) o PNG.</td></tr>
       <tr><td>Maschera</td><td>Pennello mostra, Gomma nasconde. Generabile da bordi, cavità, AO o parte.</td></tr>
       <tr><td>Tastiera</td><td>B E S R C G I strumenti · [ ] dimensione · Q colore · X mirror · F inquadra · Tab UV · ⌘Z / ⇧⌘Z · Maiusc+clic linea dal tratto precedente · Alt+clic sorgente clona</td></tr>
     </table>
-    <p class="note" style="margin-top:12px">La guida completa con tutorial è nel documento “Pinto v0.2 — Guida e tutorial”. Tocca fuori per chiudere.</p>
+    <p class="note" style="margin-top:12px">La guida completa con tutorial è nel documento di guida di Pinto. Tocca fuori per chiudere.</p>
   </div></div>
 </main>
 
@@ -199,6 +202,13 @@ section.closed .bd{display:none}
 .preset{aspect-ratio:auto;height:46px;display:block}
 .preset span{position:absolute;left:4px;top:3px;font-size:10.5px;line-height:1;padding:3px 5px;border-radius:5px;background:#0e0f11d9;color:#ddd}
 .grid.p2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.grid.g3{grid-template-columns:repeat(3,minmax(0,1fr));margin-top:8px}
+.tile.mat{aspect-ratio:auto;display:flex;flex-direction:column;align-items:center;padding:4px 2px 6px;background:#101114}
+.tile.mat canvas{width:78%;height:auto;aspect-ratio:1}
+.tile.mat span{font-size:10.5px;color:#ccc;line-height:1.15;text-align:center;padding:0 2px}
+.tile.mat i{position:absolute;right:3px;top:3px;font-style:normal;font-size:11px;background:#000b;border-radius:6px;padding:1px 5px;color:#fff}
+.mh{display:flex;align-items:center;justify-content:space-between;margin:12px 0 2px;font-size:12px;font-weight:700;color:var(--acc);text-transform:none}
+.mh .chk{margin:0}
 .sw{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .sw button{width:30px;height:30px;min-height:0;padding:0;border-radius:8px;border:2px solid #0006}
 #colorIn{width:100%;height:46px;border:0;border-radius:10px;padding:0;background:none;cursor:pointer}
@@ -248,6 +258,25 @@ section.closed .bd{display:none}
         <button id="lFill">Riempi canale</button><button id="lClear">Svuota canale</button><button id="lDel">Elimina</button>
       </div>
       <p class="note">Lettere C R M A E: canali attivi nel livello. Tocca la miniatura maschera per dipingerla.</p>
+    </div>
+  </section>
+
+  <section data-sec="mats">
+    <h3 class="hd"><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>Materiali <em>materiali intelligenti</em></h3>
+    <div class="bd">
+      <div class="row"><span class="k">Al tocco</span><div class="seg" id="segMatMode"><button data-v="new" class="on">Nuovo livello</button><button data-v="replace">Sostituisci</button></div></div>
+      <div class="grid g3" id="matLib"></div>
+      <div class="row"><label>Nome</label><input type="text" id="matName" placeholder="Il mio materiale" style="flex:1;background:var(--ctl);border:0;border-radius:8px;padding:8px;font-size:16px;-webkit-user-select:text;user-select:text"></div>
+      <div class="btns"><button id="matSave">Salva materiale</button><button id="matExport">Esporta libreria</button><button id="matImport">Importa libreria</button></div>
+      <p class="note">Ogni materiale crea un livello con colore, rugosità, metallo, rilievo ed emissione calcolati sulla mesh, con usura dei bordi e sporco nelle cavità. Dipingi la sua maschera per decidere dove appare.</p>
+    </div>
+  </section>
+
+  <section data-sec="matEdit" id="secMatEdit" hidden>
+    <h3 class="hd"><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>Materiale del livello <em>non distruttivo</em></h3>
+    <div class="bd">
+      <div id="matEdit"></div>
+      <div class="btns"><button id="mRaster">Converti in pittura</button></div>
     </div>
   </section>
 
@@ -308,7 +337,7 @@ section.closed .bd{display:none}
     <h3 class="hd"><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>Punta e tratto</h3>
     <div class="bd">
       <div class="grid" id="tips"></div>
-      <div class="btns"><button id="bTip">Importa punta (PNG)</button></div>
+      <div class="btns"><button id="bTip">Importa pennelli (.abr, .brushset, .brush, PNG)</button></div>
       <div class="row"><label>Durezza</label><input type="range" id="sHard" min="0" max="1" step=".01"><output></output></div>
       <div class="row"><label>Spaziatura</label><input type="range" id="sSpacing" min=".02" max="1" step=".01"><output></output></div>
       <div class="row"><label>Flusso</label><input type="range" id="sFlow" min=".02" max="1" step=".01"><output></output></div>
@@ -316,6 +345,10 @@ section.closed .bd{display:none}
       <div class="row"><label>Jitter dim.</label><input type="range" id="sJitSize" min="0" max="1" step=".01"><output></output></div>
       <div class="row"><label>Jitter rot.</label><input type="range" id="sJitRot" min="0" max="1" step=".01"><output></output></div>
       <div class="row"><label>Stabilizza</label><input type="range" id="sStab" min="0" max=".95" step=".01"><output></output></div>
+      <div class="row"><label>Curva pressione</label><input type="range" id="sPCurve" min=".4" max="2.5" step=".05"><output></output></div>
+      <div class="row"><label>Rastrema inizio</label><input type="range" id="sTaper" min="0" max="120" step="1"><output></output></div>
+      <div class="row"><label>Grana scala</label><input type="range" id="sGrainScale" min=".25" max="4" step=".05"><output></output></div>
+      <div class="row"><label>Grana intensità</label><input type="range" id="sGrainAmt" min="0" max="1" step=".01"><output></output></div>
       <div class="row"><label>Lazy (corda)</label><input type="range" id="sLazy" min="0" max="120" step="1"><output></output></div>
       <label class="chk">Linea retta tenendo fermo<input type="checkbox" id="cQuick"></label>
       <label class="chk">Segui direzione tratto<input type="checkbox" id="cFollow"></label>
@@ -382,7 +415,7 @@ section.closed .bd{display:none}
       <div class="row"><label>Risoluzione</label><select id="selSize"><option>1024</option><option selected>2048</option><option>4096</option></select></div>
       <div class="btns"><button id="bResize">Applica risoluzione</button><button id="bAutoUV">Rigenera UV automatici</button></div>
       <div class="row"><label>Sfondo</label><input type="color" id="bgIn" value="#808080"></div>
-      <p class="note">Versione 0.2 · Pencil dipinge · 1 dito ruota · 2 dita sposta e zoom · tocco 2 dita annulla · 3 dita ripete.</p>
+      <p class="note">Versione 0.3 · Pencil dipinge · 1 dito ruota · 2 dita sposta e zoom · tocco 2 dita annulla · 3 dita ripete.</p>
     </div>
   </section>
 </aside>

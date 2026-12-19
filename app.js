@@ -8,7 +8,7 @@ import { GLTFExporter } from './vendor/jsm/exporters/GLTFExporter.js';
 import { MeshBVH, acceleratedRaycast } from 'three-mesh-bvh';
 
 {
-const VERSION = '0.2';
+const VERSION = '0.3';
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const V3 = THREE.Vector3;
@@ -29,7 +29,7 @@ const S = {
   tool: 'brush', color: '#e0523a', value: .5, size: 36, opacity: 1, target: 'color',
   tip: 'round', hard: .75, spacing: .1, flow: 1, rot: 0, jitSize: 0, jitRot: 0, stab: .25, lazy: 0, quick: true,
   follow: false, air: false, pressSize: true, minSize: .15, pressOp: false, penRot: false,
-  proj: 'view', occl: true, face: true, curv: 0, curvTh: .15, limit: 'none', finger: false, genTh: .1, edgeW: .25, edgeIrr: .4,
+  proj: 'view', occl: true, face: true, curv: 0, curvTh: .15, limit: 'none', finger: false, genTh: .1, edgeW: .25, edgeIrr: .4, pCurve: 1, taperIn: 0, grainScale: 1, grainAmt: 1, matMode: 'new',
   mirror: [false, false, false], view: '3d', lit: true, wire: false, viewCh: 0, bg: '#808080',
   aligned: true, texSize: 2048, preset: 'Tinta piatta',
   base: { rough: .8, metal: 0, height: .5 }, bump: 1, emitStr: 1,
@@ -141,7 +141,7 @@ uniform sampler2D tip; uniform int curvMode; uniform float curvTh; uniform int s
 uniform float occl; uniform sampler2D depthT; uniform mat4 VP,VM;
 uniform float stOn,stInv,stRep,stRot; uniform sampler2D stT; uniform vec2 stC,stSize,scr;
 uniform sampler2D src; uniform vec2 dUV,texel; uniform float blurR;
-uniform sampler2D snap; uniform vec2 cOff; uniform float edgeW,edgeIrr,nS;
+uniform sampler2D snap; uniform vec2 cOff; uniform float edgeW,edgeIrr,nS; uniform sampler2D grainT; uniform float grainOn,grainPx,grainAmt;
 varying vec3 vP; varying vec3 vN; varying vec2 vUv; varying float vC; varying float vAO; varying float vPart; varying float vIsle; varying vec3 vEb; varying vec3 vEx; varying vec3 vEv;
 ${NOISE}
 float edgeMask(vec3 alt){ float d=1e9; if(alt.x>0.) d=min(d,vEb.x*alt.x); if(alt.y>0.) d=min(d,vEb.y*alt.y); if(alt.z>0.) d=min(d,vEb.z*alt.z);
@@ -166,6 +166,7 @@ void main(){
   if(selMode==2 && abs(vIsle-selId)>.5) m=0.;
   vec4 cl = VP*vec4(p,1.); vec2 s = (cl.xy/cl.w)*.5+.5;
   float vis = (cl.w>0. && s.x>=0. && s.y>=0. && s.x<=1. && s.y<=1.) ? 1. : 0.;
+  if(grainOn>.5 && full<.5){ float g=texture2D(grainT, s*scr/grainPx).r; m*=mix(1.,g,grainAmt); }
   if(occl>.5 && uvMode<.5 && (full<.5 || stOn>.5)){
     float dz=texture2D(depthT,s).r; float myz=-(VM*vec4(p,1.)).z;
     if(vis<.5 || myz > dz*1.004 + rad*.25 + 1e-4) m=0.;
@@ -203,7 +204,7 @@ const DU = {
   stOn: { value: 0 }, stInv: { value: 0 }, stRep: { value: 0 }, stRot: { value: 0 }, stT: { value: dummyTex },
   stC: { value: new THREE.Vector2() }, stSize: { value: new THREE.Vector2(1, 1) }, scr: { value: new THREE.Vector2(1, 1) },
   src: { value: dummyTex }, dUV: { value: new THREE.Vector2() }, texel: { value: new THREE.Vector2() }, blurR: { value: 3 },
-  snap: { value: dummyTex }, cOff: { value: new THREE.Vector2() }, edgeW: { value: .05 }, edgeIrr: { value: 0 }, nS: { value: 5 },
+  snap: { value: dummyTex }, cOff: { value: new THREE.Vector2() }, edgeW: { value: .05 }, edgeIrr: { value: 0 }, nS: { value: 5 }, grainT: { value: dummyTex }, grainOn: { value: 0 }, grainPx: { value: 256 }, grainAmt: { value: 1 },
 };
 const dabBase = { vertexShader: DAB_VS, fragmentShader: DAB_FS, uniforms: DU, side: THREE.DoubleSide, depthTest: false, depthWrite: false };
 const one = { blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor };
@@ -211,6 +212,82 @@ const dabMax = new THREE.ShaderMaterial({ ...dabBase, blending: THREE.CustomBlen
 const dabAdd = new THREE.ShaderMaterial({ ...dabBase, blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendEquationAlpha: THREE.AddEquation, ...one });
 const dabDirect = new THREE.ShaderMaterial({ ...dabBase, blending: THREE.NoBlending });
 const maskMat = new THREE.ShaderMaterial({ vertexShader: DAB_VS, fragmentShader: 'void main(){ gl_FragColor=vec4(1.); }', side: THREE.DoubleSide, depthTest: false, depthWrite: false });
+
+// ------------------------------------------------------------------ materiali intelligenti (procedurali, calcolati sulla mesh)
+const MATLIB = `
+uniform int chan, pat; uniform float R,nS2,pScale,pContrast,pWarp,pSeed,rA,rB,metal,hAmp,wOn,wRough,wMetal,wW,wIrr,dOn,dAmt,dRough,dAO,dTh,eMode,eAmt,preview;
+uniform vec3 mA,mB,wCol,dCol,eCol;
+vec3 voro(vec3 x){ vec3 p=floor(x), f=fract(x); float d1=8., d2=8., id=0.;
+  for(int k=-1;k<=1;k++) for(int j=-1;j<=1;j++) for(int i=-1;i<=1;i++){ vec3 b=vec3(float(i),float(j),float(k));
+    vec3 r=b+vec3(h3(p+b),h3(p+b+17.31),h3(p+b+41.17))-f; float d=dot(r,r);
+    if(d<d1){ d2=d1; d1=d; id=h3(p+b+7.7); } else if(d<d2) d2=d; }
+  return vec3(sqrt(d1),sqrt(d2),id); }
+float edgeM(vec3 alt, float w, float irr){ float d=1e9; if(alt.x>0.) d=min(d,vEb.x*alt.x); if(alt.y>0.) d=min(d,vEb.y*alt.y); if(alt.z>0.) d=min(d,vEb.z*alt.z);
+  if(irr>0.){ float n=fbm(vP*nS2); w*=mix(1.,n*1.9,irr); } return 1.-smoothstep(w*.45,w,d); }
+float patt(vec3 q){
+  vec3 w=q; if(pWarp>0.) w+=pWarp*1.5*vec3(fbm(q*.7),fbm(q*.7+5.2),fbm(q*.7+9.1));
+  float t=.5;
+  if(pat==1) t=fbm(w);
+  else if(pat==2) t=voro(w).z;
+  else if(pat==3){ vec3 v=voro(w); t=smoothstep(0.,.12,v.y-v.x); }
+  else if(pat==4){ float r=length(w.xz)*3.+fbm(w*1.5)*.8; float f=fract(r); t=smoothstep(0.,.35,f)*smoothstep(1.,.55,f); }
+  else if(pat==5) t=fbm(vec3(w.x*.12,w.y*7.,w.z*7.));
+  else if(pat==6) t=1.-smoothstep(.66,.74,vn(w*3.));
+  else if(pat==7){ vec3 a=abs(normalize(vN)); vec2 c=(a.x>a.y&&a.x>a.z?w.yz:(a.y>a.z?w.xz:w.xy))*2.; float cell=mod(floor(c.x)+floor(c.y),2.); t=cell>.5?sin(fract(c.x)*3.14159):sin(fract(c.y)*3.14159); }
+  else if(pat==8){ float v=.5+.5*sin(w.x*2.+w.y+fbm(w*1.3)*(2.+pWarp*8.)); t=smoothstep(0.,.09,abs(v-.5)); }
+  if(pat>0) t=clamp((t-.5)*(1.+pContrast*4.)+.5,0.,1.);
+  return t; }
+vec3 matEval(out float rough, out float met, out float hgt, out vec3 emi){
+  vec3 q=vP/R*pScale+pSeed*.731;
+  float t=pat==0?0.:patt(q);
+  vec3 col=mix(mA,mB,t); rough=mix(rA,rB,t); met=metal; hgt=.5+(t-.5)*hAmp; emi=vec3(0.);
+  if(eMode>2.5) emi=eCol*(1.-t)*eAmt; else if(eMode>1.5) emi=eCol*t*eAmt; else if(eMode>.5) emi=eCol*eAmt;
+  if(wOn>.5){ float w = preview>.5 ? smoothstep(.58,.70,fbm(vP*4.+3.)) : edgeM(vEx,wW,wIrr); col=mix(col,wCol,w); rough=mix(rough,wRough,w); met=mix(met,wMetal,w); hgt-=w*.06; }
+  if(dOn>.5){ float c = preview>.5 ? smoothstep(.56,.72,fbm(vP*2.5+11.)) : max(smoothstep(dTh,dTh+.2,vC), edgeM(vEv,wW*1.5,.5));
+    float a = preview>.5 ? c : smoothstep(.15,.7,1.-vAO);
+    float d=clamp(mix(c,a,dAO)*dAmt*(.55+.9*fbm(vP/R*9.)),0.,1.); col=mix(col,dCol,d); rough=mix(rough,dRough,d); }
+  emi=clamp(emi,0.,1.);
+  return col; }`;
+const MAT_VARY = `varying vec2 vUv; varying vec3 vP; varying vec3 vN; varying float vC; varying float vAO; varying vec3 vEb; varying vec3 vEx; varying vec3 vEv;`;
+const MAT_VS = `attribute float curv; attribute float ao; attribute vec3 ebar; attribute vec3 ecx; attribute vec3 ecv; ${MAT_VARY}
+void main(){ vUv=uv; vP=position; vN=normal; vC=curv; vAO=ao; vEb=ebar; vEx=ecx; vEv=ecv; gl_Position=vec4(uv*2.-1.,0.,1.); }`;
+const MAT_GEN_FS = `${MAT_VARY}${NOISE}${MATLIB}
+void main(){ float rough,met,hgt; vec3 emi; vec3 col=matEval(rough,met,hgt,emi);
+  vec3 o = chan==0 ? col : chan==1 ? vec3(rough) : chan==2 ? vec3(met) : chan==3 ? vec3(clamp(hgt,0.,1.)) : emi;
+  gl_FragColor=vec4(o,1.); }`;
+const PBR = `
+vec3 pbr(vec3 alb, float r, float mt, vec3 em, vec3 n, vec3 V, vec3 L){
+  vec3 H=normalize(L+V); vec3 base=pow(alb,vec3(2.2)); float rr=clamp(r,.045,1.), a2=rr*rr*rr*rr;
+  vec3 F0=mix(vec3(.04),base,mt); vec3 diff=base*(1.-mt);
+  float NdL=max(dot(n,L),0.), NdV=max(dot(n,V),.001), NdH=max(dot(n,H),0.);
+  float D=a2/(3.14159*pow(NdH*NdH*(a2-1.)+1.,2.)); float kk=(rr+1.)*(rr+1.)/8.;
+  float G=NdL/(NdL*(1.-kk)+kk)*NdV/(NdV*(1.-kk)+kk); vec3 F=F0+(1.-F0)*pow(1.-max(dot(H,V),0.),5.);
+  vec3 spec=D*F*G/max(4.*NdL*NdV,.001);
+  vec3 Rf=reflect(-V,n); float sky=smoothstep(-.3,.9,Rf.y);
+  vec3 env=mix(mix(vec3(.10,.09,.08),vec3(.95,.93,.9),sky),vec3(.42),rr*.85);
+  vec3 Fe=F0+(max(vec3(1.-rr),F0)-F0)*pow(1.-NdV,5.);
+  float hemi=.5+.5*n.y;
+  return pow(diff*(.18+.16*hemi+.95*NdL)+spec*NdL*2.2+env*Fe*(1.-rr*.5)+pow(em,vec3(2.2)),vec3(1./2.2)); }`;
+const PREV_VS = `${MAT_VARY} varying vec3 vW;
+void main(){ vUv=uv; vP=position; vN=normal; vC=0.; vAO=1.; vEb=vec3(1.); vEx=vec3(0.); vEv=vec3(0.); vec4 w=modelMatrix*vec4(position,1.); vW=w.xyz; gl_Position=projectionMatrix*viewMatrix*w; }`;
+const PREV_FS = `${MAT_VARY} varying vec3 vW; ${NOISE}${MATLIB}${PBR}
+void main(){ float rough,met,hgt; vec3 emi; vec3 col=matEval(rough,met,hgt,emi);
+  vec3 n=normalize(vN); vec3 sx=dFdx(vW), sy=dFdy(vW); vec2 dB=vec2(dFdx(hgt),dFdy(hgt))*1.2;
+  vec3 R1=cross(sy,n), R2=cross(n,sx); float det=dot(sx,R1); n=normalize(abs(det)*n-sign(det)*(dB.x*R1+dB.y*R2));
+  vec3 V=normalize(vec3(0.,0.,3.6)-vW); gl_FragColor=vec4(pbr(col,rough,met,emi,n,V,normalize(vec3(.5,.8,.7))),1.); }`;
+const v3 = () => ({ value: new V3() }), fv = v => ({ value: v });
+const MU = { chan: fv(0), pat: fv(0), R: fv(1), nS2: fv(5), pScale: fv(3), pContrast: fv(.5), pWarp: fv(0), pSeed: fv(0), rA: fv(.5), rB: fv(.5), metal: fv(0), hAmp: fv(0),
+  wOn: fv(0), wRough: fv(.3), wMetal: fv(1), wW: fv(.02), wIrr: fv(.5), dOn: fv(0), dAmt: fv(.5), dRough: fv(.9), dAO: fv(.5), dTh: fv(.1), eMode: fv(0), eAmt: fv(1), preview: fv(0),
+  mA: v3(), mB: v3(), wCol: v3(), dCol: v3(), eCol: v3() };
+const matGenMat = new THREE.ShaderMaterial({ vertexShader: MAT_VS, fragmentShader: MAT_GEN_FS, uniforms: MU, side: THREE.DoubleSide, depthTest: false, depthWrite: false, blending: THREE.NoBlending });
+const prevMat = new THREE.ShaderMaterial({ vertexShader: PREV_VS, fragmentShader: PREV_FS, uniforms: MU });
+function setMatUniforms(m, R, preview) {
+  const num = ['pScale', 'pContrast', 'pWarp', 'pSeed', 'rA', 'rB', 'metal', 'hAmp', 'wRough', 'wMetal', 'wIrr', 'dAmt', 'dRough', 'dAO', 'dTh', 'eMode', 'eAmt'];
+  num.forEach(k => MU[k].value = +m[k] || 0);
+  MU.pat.value = m.pat | 0; MU.wOn.value = m.wOn ? 1 : 0; MU.dOn.value = m.dOn ? 1 : 0; MU.preview.value = preview ? 1 : 0;
+  MU.R.value = R; MU.nS2.value = 5 / R; MU.wW.value = Math.max(1e-4, (+m.wW || .2) * .12 * R);
+  ['mA', 'mB', 'wCol', 'dCol', 'eCol'].forEach(k => hexToV(m[k] || '#000000', MU[k].value));
+}
 
 // ------------------------------------------------------------------ materiali vista (PBR semplificato)
 const dispU = { map: { value: dummyTex }, rMap: { value: dummyTex }, mMap: { value: dummyTex }, hMap: { value: dummyTex }, eMap: { value: dummyTex }, kMap: { value: dummyTex },
@@ -442,12 +519,25 @@ function cloneLayer(s, name) {
   Object.assign(L, { opacity: s.opacity, visible: s.visible, blend: s.blend, lock: s.lock, hsv: [...s.hsv], fill: { ...s.fill } });
   CHK.forEach(k => { L.ch[k].on = s.ch[k].on; if (s.ch[k].rt) { L.ch[k].rt = getRT(); copyRT(s.ch[k].rt.texture, L.ch[k].rt); } });
   if (s.mask) { L.mask = { rt: getRT(), on: s.mask.on, inv: s.mask.inv }; copyRT(s.mask.rt.texture, L.mask.rt); }
+  if (s.mat) { L.mat = { ...s.mat }; L.thumbC = s.thumbC; }
   return L;
 }
+function regenMat(L) {
+  // ricalcola i canali del materiale intelligente (solo quando cambiano i parametri)
+  const R = geo.boundingSphere?.radius || 1;
+  setMatUniforms(L.mat, R, false);
+  CHK.forEach((k, i) => {
+    if (!L.ch[k].on) return;
+    if (!L.ch[k].rt) L.ch[k].rt = getRT();
+    MU.chan.value = i; uvMesh.material = matGenMat; clearRT(L.ch[k].rt); renderer.render(uvScene, quadCam);
+  });
+  L.matDirty = false; L.thumbC = matPreview(L.mat, 64);
+}
 const chActive = (L, k) => L.ch[k].on && (L.kind === 'fill' || !!L.ch[k].rt);
+const isProc = L => L.kind !== 'paint';
 function holderFor(L, key) {
   if (key === 'mask') return ensureMask(L);
-  if (L.kind === 'fill') return null;
+  if (isProc(L)) return null;
   return ensureCh(L, key);
 }
 
@@ -555,11 +645,11 @@ function compositeCh(k) {
   clearRT(compRT, b, b, b, k === 'color' ? 0 : 1);
   let any = false;
   layers.forEach(L => { if (L.visible && chActive(L, k)) { drawLayer(L, k, compRT, { preview: true }); any = true; } });
-  if (!any && k !== 'color') { clearRT(disp[k], b, b, b, 1); return; }
+  if (!any && k !== 'color') { fillMat.uniforms.c.value.set(b, b, b, 1); pass(fillMat, disp[k], true); return; } // pass (non clear) per aggiornare anche le mipmap
   dilMat.uniforms.tC.value = compRT.texture; dilMat.uniforms.tM.value = uvMaskRT.texture;
   pass(dilMat, disp[k], true);
 }
-function compositeAll(force) { for (const k of CHK) if (force || dirty.has(k)) compositeCh(k); dirty.clear(); }
+function compositeAll(force) { layers.forEach(L => { if (L.kind === 'mat' && L.matDirty) regenMat(L); }); for (const k of CHK) if (force || dirty.has(k)) compositeCh(k); dirty.clear(); }
 function lightDir() {
   const f = new V3(), r = new V3(), u = new V3();
   camera.getWorldDirection(f); r.crossVectors(f, camera.up).normalize(); u.crossVectors(r, f);
@@ -608,6 +698,7 @@ function clearUndo(all) { undo.splice(0).forEach(disposeEntry); redo.splice(0).f
 function updUndo() { $('#bUndo').disabled = !undo.length; $('#bRedo').disabled = !redo.length; }
 
 // ------------------------------------------------------------------ punte pennello
+function loadImgEarly(src) { return new Promise((r, j) => { const im = new Image(); im.onload = () => r(im); im.onerror = j; im.src = src; }); }
 function rng(seed) { let s = seed >>> 0; return () => (s = (s * 1664525 + 1013904223) >>> 0) / 4294967296; }
 function tipCanvas(draw) { const c = document.createElement('canvas'); c.width = c.height = 256; const x = c.getContext('2d'); x.fillStyle = '#000'; x.fillRect(0, 0, 256, 256); x.fillStyle = '#fff'; x.strokeStyle = '#fff'; draw(x); return c; }
 function valueNoise(x, scale, seed, amt) {
@@ -632,16 +723,28 @@ const TIPS = [
   { id: 'blot', name: 'Macchia', make: () => tipCanvas(x => { const r = rng(9); x.beginPath(); for (let i = 0; i <= 64; i++) { const a = i / 64 * 6.283, d = 85 + r() * 38; i ? x.lineTo(128 + Math.cos(a) * d, 128 + Math.sin(a) * d) : x.moveTo(128 + d, 128); } x.fill(); valueNoise(x, 2, 4, .45); }) },
   { id: 'line', name: 'Taglio', make: () => tipCanvas(x => { x.beginPath(); x.ellipse(128, 128, 124, 26, 0, 0, 7); x.fill(); }) },
 ];
-const tipTex = {}, tipCan = {};
-function registerTip(id, name, c, custom = false) {
+const tipTex = {}, tipCan = {}, tipGrain = {}, grainCan = {};
+function registerTip(id, name, c, custom = false, grain = null) {
   const t = new THREE.CanvasTexture(c); t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true;
   tipTex[id] = t; tipCan[id] = c;
+  if (grain) { const g = new THREE.CanvasTexture(grain); g.wrapS = g.wrapT = THREE.RepeatWrapping; g.minFilter = THREE.LinearMipmapLinearFilter; tipGrain[id] = g; grainCan[id] = grain; }
   if (!TIPS.find(x => x.id === id)) TIPS.push({ id, name, custom });
 }
 TIPS.slice().forEach(t => registerTip(t.id, t.name, t.make()));
-const LS = { get(k, d) { try { const v = localStorage.getItem('pinto.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } }, set(k, v) { try { localStorage.setItem('pinto.' + k, JSON.stringify(v)); } catch { } } };
-function loadCustomTips() { LS.get('tips', []).forEach(o => { const im = new Image(); im.onload = () => { const c = tipCanvas(x => x.drawImage(im, 0, 0, 256, 256)); registerTip(o.id, o.name, c, true); buildTips(); buildPresets(); }; im.src = o.data; }); }
-function saveCustomTips() { LS.set('tips', TIPS.filter(t => t.custom).map(t => ({ id: t.id, name: t.name, data: tipCan[t.id].toDataURL('image/png') }))); }
+const LS = { get(k, d) { try { const v = localStorage.getItem('pinto.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } }, set(k, v) { try { localStorage.setItem('pinto.' + k, JSON.stringify(v)); return true; } catch { return false; } } };
+function loadCustomTips() {
+  LS.get('tips', []).forEach(async o => {
+    try {
+      const im = await loadImgEarly(o.data), c = tipCanvas(x => x.drawImage(im, 0, 0, 256, 256));
+      let g = null; if (o.grain) { const gi = await loadImgEarly(o.grain); g = document.createElement('canvas'); g.width = g.height = 256; g.getContext('2d').drawImage(gi, 0, 0, 256, 256); }
+      registerTip(o.id, o.name, c, true, g); buildTips(); buildPresets();
+    } catch { }
+  });
+}
+function saveCustomTips() {
+  const ok = LS.set('tips', TIPS.filter(t => t.custom).map(t => ({ id: t.id, name: t.name, data: tipCan[t.id].toDataURL('image/png'), grain: grainCan[t.id] ? grainCan[t.id].toDataURL('image/png') : null })));
+  if (ok === false) toast('Spazio locale pieno: alcune punte non verranno ricordate');
+}
 
 // ------------------------------------------------------------------ preset
 const BUILTIN = [
@@ -657,7 +760,7 @@ const BUILTIN = [
   { name: 'Calligrafico', tip: 'line', hard: .9, spacing: .03, flow: 1, jitSize: 0, jitRot: 0, follow: false, air: false, pressSize: true, minSize: .15, pressOp: false, rot: 45 },
 ];
 let customPresets = LS.get('presets', []);
-const PKEYS = ['tip', 'hard', 'spacing', 'flow', 'jitSize', 'jitRot', 'follow', 'air', 'pressSize', 'minSize', 'pressOp', 'rot'];
+const PKEYS = ['tip', 'hard', 'spacing', 'flow', 'jitSize', 'jitRot', 'follow', 'air', 'pressSize', 'minSize', 'pressOp', 'rot', 'grainScale', 'grainAmt'];
 function applyPreset(p) { PKEYS.forEach(k => { if (p[k] !== undefined) S[k] = p[k]; }); if (p.rot === undefined) S.rot = 0; S.preset = p.name; syncUI(); }
 function tipPreview(c, p, w, h) {
   const x = c.getContext('2d'); x.clearRect(0, 0, w, h);
@@ -782,7 +885,7 @@ const tmpU = new V3(), tmpV = new V3(), camR = new V3(), camU = new V3(), camF =
 
 function uvRender(mat, target) { uvMesh.material = mat; renderer.setRenderTarget(target); renderer.render(uvScene, quadCam); }
 
-function strokeBegin(x, y, pr, az) {
+function strokeBegin(x, y, pr, az, pen = false) {
   const L = layers[active];
   if (pendingPick) { const fn = pendingPick; pendingPick = null; return fn(hitTest(x, y)); }
   if (!L.visible) return toast('Il livello è nascosto');
@@ -793,7 +896,7 @@ function strokeBegin(x, y, pr, az) {
     $('#bCloneSrc').classList.remove('on'); showCloneMark(x, y); return toast('Sorgente impostata');
   }
   let holder = holderFor(L, S.target);
-  if (!holder) { S.target = 'mask'; holder = holderFor(L, 'mask'); syncTarget(); toast('Livello di riempimento: dipingi sulla sua maschera'); }
+  if (!holder) { S.target = 'mask'; holder = holderFor(L, 'mask'); syncTarget(); toast(L.kind === 'mat' ? 'Materiale: dipingi sulla sua maschera' : 'Livello di riempimento: dipingi sulla sua maschera'); }
   const directStencil = S.tool === 'brush' && S.st.on && stTex && S.st.mode === 'color';
   prepareProjection(S.tool === 'clone');
   const h0 = hitTest(x, y);
@@ -803,7 +906,7 @@ function strokeBegin(x, y, pr, az) {
   if (S.tool === 'fill') return doFill(L, holder);
   const e = snapPaint(L, holder);
   Object.assign(stroke, { active: true, holder, layer: L, undo: e, acc: (S.tool === 'brush' && !directStencil) || S.tool === 'eraser', erase: S.tool === 'eraser', opacity: S.opacity,
-    col: strokeColor(), start: { x, y, p: pr }, last: { x, y, p: pr }, sm: { x, y, p: pr }, lz: { x, y }, dist: 0, prevHit: null, az, line: false, len: 0, hold: { x, y } });
+    col: strokeColor(), start: { x, y, p: pr }, last: { x, y, p: pr }, sm: { x, y, p: pr }, lz: { x, y }, dist: 0, prevHit: null, az, line: false, len: 0, hold: { x, y }, pf: pen ? null : pr });
   stroke.mode = S.tool === 'smudge' ? 1 : S.tool === 'blur' ? 2 : S.tool === 'clone' ? 3 : directStencil ? 4 : 0;
   if (stroke.acc) clearRT(strokeRT);
   if (S.tool === 'clone') {
@@ -811,7 +914,9 @@ function strokeBegin(x, y, pr, az) {
     if (!clone.off || !S.aligned) clone.off = { x: clone.src.u - u, y: clone.src.v - v };
     DU.cOff.value.set(clone.off.x, clone.off.y);
   }
-  dab(x, y, pr, 0);
+  // Pencil: niente timbro al contatto (picchi di pressione); il primo timbro parte al primo movimento
+  stroke.defer = pen && stroke.mode !== 3;
+  if (!stroke.defer) dab(x, y, pr, 0);
   armLine();
   markDirty(S.target);
 }
@@ -830,6 +935,9 @@ function redrawLine(x, y, p) {
 function strokeMove(x, y, pr, az) {
   if (!stroke.active) return;
   stroke.az = az; stroke.lastRaw = { x, y };
+  // filtro passa-basso sulla pressione: elimina picchi e cadute improvvise del Pencil
+  stroke.pf = stroke.pf == null ? pr : stroke.pf + (pr - stroke.pf) * .45; pr = stroke.pf;
+  if (stroke.defer) { stroke.defer = false; const p0 = Math.min(stroke.start.p, pr); stroke.start.p = stroke.last.p = stroke.sm.p = p0; dab(stroke.start.x, stroke.start.y, p0, 0); }
   if (stroke.line) { redrawLine(x, y, stroke.sm.p); return; }
   // linea retta: se il Pencil resta fermo, scatta il timer
   if (Math.hypot(x - stroke.hold.x, y - stroke.hold.y) > 3) { stroke.hold = { x, y }; armLine(); }
@@ -865,6 +973,7 @@ function strokeMove(x, y, pr, az) {
 function strokeEnd() {
   if (!stroke.active) return;
   clearTimeout(stroke.lineT);
+  if (stroke.defer) { stroke.defer = false; dab(stroke.start.x, stroke.start.y, stroke.start.p, 0); } // tocco singolo
   const hd = stroke.holder;
   if (stroke.acc) {
     LU.tL.value = hd.rt.texture; LU.tS.value = strokeRT.texture; LU.sOn.value = 1; LU.sOp.value = stroke.opacity;
@@ -880,7 +989,7 @@ function strokeEnd() {
   $('#lazyDot').style.display = 'none';
   markDirty(S.target); refreshThumbs();
 }
-const diamPx = p => S.size * (S.pressSize ? S.minSize + (1 - S.minSize) * p : 1);
+const diamPx = p => S.size * (S.pressSize ? S.minSize + (1 - S.minSize) * p : 1) * (S.taperIn > 0 && stroke.active && !stroke.line ? clamp(stroke.len / S.taperIn, .08, 1) : 1);
 
 function dab(x, y, p, ang) {
   const h = hitTest(x, y);
@@ -902,6 +1011,7 @@ function dab(x, y, p, ang) {
   DU.tV.value.copy(tmpV).multiplyScalar(c).addScaledVector(tmpU, -s);
   DU.tN.value.copy(n); DU.hit.value.copy(h.point); DU.rad.value = rad;
   DU.hard.value = Math.min(S.hard, .985); DU.tip.value = tipTex[S.tip] || tipTex.round; DU.full.value = 0;
+  const gr = tipGrain[S.tip]; DU.grainOn.value = gr ? 1 : 0; DU.grainT.value = gr || dummyTex; DU.grainPx.value = 256 * S.grainScale; DU.grainAmt.value = S.grainAmt;
   const pOp = S.pressOp ? clamp(p, 0, 1) : 1;
   const hd = stroke.holder;
   const mirs = mirrors();
@@ -1023,12 +1133,13 @@ function showRing(x, y) {
 function showLazy(x, y) { lazyDot.style.display = 'block'; lazyDot.style.left = x + 'px'; lazyDot.style.top = y + 'px'; showRing(x, y); }
 function showCloneMark(x, y) { cloneMark.style.display = 'block'; cloneMark.style.left = x + 'px'; cloneMark.style.top = y + 'px'; }
 function local(e) { const r = canvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
-const pressOf = e => e.pointerType === 'pen' ? (e.pressure || .5) : e.pointerType === 'touch' ? .8 : 1;
+// Pencil: un evento con pressione 0 (tipico al sollevamento) NON è un tocco a metà pressione: va scartato.
+const pressOf = e => e.pointerType === 'pen' ? (e.pressure > 0 ? Math.pow(e.pressure, S.pCurve) : null) : e.pointerType === 'touch' ? .8 : 1;
 const azOf = e => e.azimuthAngle ?? (e.tiltX || e.tiltY ? Math.atan2(e.tiltY, e.tiltX) : null);
 
 canvas.addEventListener('contextmenu', e => e.preventDefault());
 canvas.addEventListener('pointerdown', e => {
-  canvas.setPointerCapture(e.pointerId);
+  try { canvas.setPointerCapture(e.pointerId); } catch { }
   const [x, y] = local(e);
   closePops(); closeHSB();
   if (e.pointerType === 'touch') {
@@ -1050,8 +1161,8 @@ canvas.addEventListener('pointerdown', e => {
   stroke.pid = e.pointerId;
   if (e.shiftKey && lastEnd && ['brush', 'eraser', 'smudge', 'blur', 'clone'].includes(S.tool)) {
     strokeBegin(lastEnd.x, lastEnd.y, lastEnd.p ?? 1, null);
-    if (stroke.active) { stroke.line = true; redrawLine(x, y, pressOf(e)); }
-  } else strokeBegin(x, y, pressOf(e), azOf(e));
+    if (stroke.active) { stroke.line = true; redrawLine(x, y, pressOf(e) ?? .3); }
+  } else strokeBegin(x, y, pressOf(e) ?? .2, azOf(e), e.pointerType === 'pen');
   showRing(x, y);
 });
 canvas.addEventListener('pointermove', e => {
@@ -1071,7 +1182,7 @@ canvas.addEventListener('pointermove', e => {
   }
   if (stroke.active && e.pointerId === stroke.pid) {
     const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
-    for (const c of (evs.length ? evs : [e])) { const [cx, cy] = local(c); strokeMove(cx, cy, pressOf(c), azOf(c)); }
+    for (const c of (evs.length ? evs : [e])) { const pr = pressOf(c); if (pr === null) continue; const [cx, cy] = local(c); strokeMove(cx, cy, pr, azOf(c)); }
   }
   if (!(stroke.active && S.lazy > 0)) showRing(x, y);
 });
@@ -1178,7 +1289,7 @@ function refreshLayers() {
     const L = layers[i], row = document.createElement('div'); row.className = 'layer' + (i === active ? ' on' : '');
     const th = document.createElement('canvas'); th.width = th.height = 64; th.dataset.i = i; th.dataset.t = 'c';
     if (i === active && S.target !== 'mask') th.classList.add('tg');
-    th.onclick = ev => { ev.stopPropagation(); active = i; if (S.target === 'mask') S.target = L.kind === 'fill' ? 'mask' : 'color'; refreshLayers(); syncTarget(); };
+    th.onclick = ev => { ev.stopPropagation(); active = i; if (S.target === 'mask') S.target = isProc(L) ? 'mask' : 'color'; refreshLayers(); syncTarget(); };
     row.append(th);
     if (L.mask) {
       const mk = document.createElement('canvas'); mk.width = mk.height = 64; mk.dataset.i = i; mk.dataset.t = 'm';
@@ -1195,10 +1306,11 @@ function refreshLayers() {
     CH.forEach(c => {
       const b = document.createElement('button'); b.textContent = c.s; b.title = c.name + (L.ch[c.k].on ? ' attivo' : ' spento');
       if (L.ch[c.k].on) b.classList.add('on');
-      b.onclick = ev => { ev.stopPropagation(); L.ch[c.k].on = !L.ch[c.k].on; if (L.ch[c.k].on && L.kind === 'paint') ensureCh(L, c.k); markDirty(c.k); refreshLayers(); };
+      b.onclick = ev => { ev.stopPropagation(); L.ch[c.k].on = !L.ch[c.k].on; if (L.ch[c.k].on && L.kind === 'paint') ensureCh(L, c.k); if (L.kind === 'mat') L.matDirty = true; markDirty(c.k); refreshLayers(); };
       chs.append(b);
     });
     if (L.kind === 'fill') { const k = document.createElement('span'); k.className = 'kind'; k.textContent = L.fill.type === 'noise' ? 'rumore' : 'riemp.'; chs.append(k); }
+    if (L.kind === 'mat') { const k = document.createElement('span'); k.className = 'kind'; k.textContent = 'materiale'; chs.append(k); }
     nm.append(name, chs);
     const eye = document.createElement('button'); eye.innerHTML = EYE; eye.title = 'Visibilità'; if (!L.visible) eye.classList.add('off');
     eye.onclick = ev => { ev.stopPropagation(); L.visible = !L.visible; markDirty(); refreshLayers(); };
@@ -1214,6 +1326,8 @@ function refreshLayers() {
   $('#cMaskOn').checked = !!L.mask?.on; $('#cMaskInv').checked = !!L.mask?.inv;
   $('#secFill').hidden = L.kind !== 'fill';
   if (L.kind === 'fill') syncFillUI(L);
+  $('#secMatEdit').hidden = L.kind !== 'mat';
+  if (L.kind === 'mat') syncMatUI(L);
   [['aHue', 0, v => (v * 360).toFixed(0) + '°'], ['aSat', 1, v => Math.round(v * 100) + '%'], ['aVal', 2, v => Math.round(v * 100) + '%']].forEach(([id, i, f]) => { $('#' + id).value = L.hsv[i]; $('#' + id).nextElementSibling.textContent = f(L.hsv[i]); });
   refreshThumbs();
   viewDirty = true;
@@ -1232,6 +1346,7 @@ function refreshThumbs() {
   $$('#layers canvas').forEach(c => {
     const L = layers[+c.dataset.i]; if (!L) return;
     if (c.dataset.t === 'm') { if (L.mask) drawThumb(c, L.mask.rt, true); return; }
+    if (L.kind === 'mat') { if (L.thumbC) c.getContext('2d').drawImage(L.thumbC, 0, 0, 64, 64); return; }
     if (L.kind === 'fill') {
       const x = c.getContext('2d'); x.fillStyle = L.fill.a; x.fillRect(0, 0, 64, 64);
       if (L.fill.type === 'noise') { x.fillStyle = L.fill.b; const r = rng(3); for (let i = 0; i < 40; i++) { x.globalAlpha = r(); x.fillRect(r() * 64, r() * 64, 8 + r() * 10, 8 + r() * 10); } x.globalAlpha = 1; }
@@ -1249,6 +1364,7 @@ $('#lUp').onclick = () => { if (active < layers.length - 1) layerOp(() => { [lay
 $('#lDown').onclick = () => { if (active > 0) layerOp(() => { [layers[active], layers[active - 1]] = [layers[active - 1], layers[active]]; active--; }); };
 function flatten(L, keepMaskOpacity) {
   // rasterizza un livello (riempimento o pittura) in un nuovo livello di pittura
+  if (L.kind === 'mat' && L.matDirty) regenMat(L);
   const M = newLayer(L.name, 'paint');
   Object.assign(M, { blend: L.blend, visible: L.visible, lock: L.lock });
   CHK.forEach(k => { M.ch[k].on = false; });
@@ -1260,12 +1376,12 @@ $('#lMerge').onclick = () => {
   if (active === 0) return toast('Nessun livello sotto');
   layerOp(() => {
     const up = layers[active], lo = layers[active - 1];
-    const M = flatten(lo, false); M.name = lo.name;
+    const M = flatten(lo, false); M.name = lo.name; if (up.kind === 'mat' && up.matDirty) regenMat(up);
     CHK.forEach(k => { if (!chActive(up, k) || !up.visible) return; ensureCh(M, k); drawLayer(up, k, M.ch[k].rt, {}); });
     layers.splice(active - 1, 2, M); active--;
   });
 };
-$('#fRaster').onclick = () => { const L = layers[active]; if (L.kind !== 'fill') return; layerOp(() => { const M = flatten(L, true); M.name = L.name + ' (pittura)'; layers[active] = M; S.target = 'color'; }); };
+$('#fRaster').onclick = () => { const L = layers[active]; if (!isProc(L)) return; layerOp(() => { const M = flatten(L, true); M.name = L.name + ' (pittura)'; layers[active] = M; S.target = 'color'; }); };
 let delArm = 0;
 $('#lDel').onclick = () => {
   if (layers.length < 2) return toast('Serve almeno un livello');
@@ -1320,6 +1436,142 @@ $$('#segFillType button').forEach(b => b.onclick = () => { layers[active].fill.t
   if (ch && !L.ch[ch].on) { L.ch[ch].on = true; refreshLayers(); }
   syncFillUI(L); markDirty();
 });
+
+// ------------------------------------------------------------------ materiali: libreria e pannello
+const PAT_NAMES = ['Nessuno', 'Rumore', 'Celle', 'Crepe', 'Venature legno', 'Spazzolato', 'Macchioline', 'Trama tessuto', 'Marmo'];
+const MDEF = { mA: '#888888', mB: '#666666', pat: 1, pScale: 3, pContrast: .4, pWarp: 0, pSeed: 0, rA: .5, rB: .6, metal: 0, hAmp: 0,
+  wOn: false, wCol: '#b9bcc0', wRough: .3, wMetal: 1, wW: .2, wIrr: .6, dOn: false, dCol: '#2a2420', dAmt: .6, dRough: .9, dAO: .5, dTh: .05, eMode: 0, eCol: '#ff7a1a', eAmt: 1 };
+const M = (name, o) => ({ ...MDEF, name, ...o });
+const MAT_PRESETS = [
+  M('Cromo liquido', { mA: '#eef0f2', mB: '#c7cbd0', pScale: 2, pContrast: .2, rA: .03, rB: .08, metal: 1 }),
+  M('Oro', { mA: '#f6c55c', mB: '#d9a23e', pScale: 2, pContrast: .2, rA: .16, rB: .3, metal: 1, dOn: true, dCol: '#3a2a10', dAmt: .5 }),
+  M('Rame ossidato', { mA: '#b8693a', mB: '#3f9e86', pScale: 3, pContrast: .75, pWarp: .5, rA: .35, rB: .85, metal: .7, dOn: true, dCol: '#2b5a4c', dAmt: .7 }),
+  M('Ferro arrugginito', { mA: '#5b5e63', mB: '#8a3e1c', pScale: 4, pContrast: .8, pWarp: .6, rA: .45, rB: .95, metal: .6, hAmp: .25, wOn: true, wCol: '#b9bcc0', wW: .15 }),
+  M('Vernice consumata', { mA: '#c23b2b', mB: '#a53125', pScale: 3, pContrast: .2, rA: .45, rB: .55, wOn: true, wCol: '#a9adb2', wW: .25, wIrr: .7, dOn: true, dAmt: .6 }),
+  M('Acciaio spazzolato', { mA: '#b6babf', mB: '#9ca1a6', pat: 5, pScale: 4, pContrast: .5, rA: .22, rB: .4, metal: 1 }),
+  M('Plastica lucida', { mA: '#2f6fd6', mB: '#2b66c6', pScale: 2, pContrast: 0, rA: .14, rB: .2 }),
+  M('Plastica opaca', { mA: '#e9e6df', mB: '#dcd8cf', pScale: 2, pContrast: .1, rA: .6, rB: .7, dOn: true, dAmt: .35 }),
+  M('Gomma', { mA: '#2a2b2e', mB: '#202124', pat: 6, pScale: 9, rA: .85, rB: .95, hAmp: .12 }),
+  M('Legno chiaro', { mA: '#d9ab73', mB: '#a8743f', pat: 4, pScale: 3, pContrast: .3, pWarp: .4, rA: .55, rB: .7, hAmp: .15 }),
+  M('Legno invecchiato', { mA: '#7a5232', mB: '#3e2715', pat: 4, pScale: 3, pContrast: .4, pWarp: .5, rA: .7, rB: .85, hAmp: .25, wOn: true, wCol: '#b08a5e', wRough: .8, wMetal: 0, dOn: true }),
+  M('Pietra', { mA: '#908c85', mB: '#5f5c57', pScale: 5, pContrast: .6, pWarp: .5, rA: .8, rB: .95, hAmp: .5, dOn: true, dAmt: .5 }),
+  M('Terrazzo', { mA: '#e7e2d9', mB: '#8e6d5a', pat: 6, pScale: 11, pContrast: .5, rA: .28, rB: .34, hAmp: .03 }),
+  M('Marmo', { mA: '#f2f0eb', mB: '#5b5f66', pat: 8, pScale: 1.5, pContrast: .2, pWarp: .8, rA: .14, rB: .2 }),
+  M('Lava', { mA: '#ff5a1a', mB: '#1b110d', pat: 3, pScale: 3, pContrast: .3, rA: .5, rB: .9, hAmp: .6, eMode: 3, eCol: '#ff6a1a', eAmt: 1 }),
+  M('Terra crepata', { mA: '#3b2a1c', mB: '#9a7a55', pat: 3, pScale: 4, pContrast: .2, rA: .9, rB: .85, hAmp: .7 }),
+  M('Squame', { mA: '#16301f', mB: '#4f8a5a', pat: 3, pScale: 9, pContrast: .5, rA: .35, rB: .45, hAmp: .5 }),
+  M('Schiuma', { mA: '#d2ccc1', mB: '#f1eee7', pat: 6, pScale: 12, rA: .95, rB: .9, hAmp: .3 }),
+  M('Tessuto', { mA: '#2c4470', mB: '#3e5d8f', pat: 7, pScale: 10, pContrast: .3, rA: .95, rB: .85, hAmp: .25 }),
+  M('Pelle', { mA: '#4a2816', mB: '#6e3d22', pat: 2, pScale: 14, pContrast: .3, rA: .55, rB: .7, hAmp: .2, wOn: true, wCol: '#8a5636', wRough: .5, wMetal: 0, wW: .1 }),
+  M('Ceramica smaltata', { mA: '#ebe5d9', mB: '#d8cdb8', pScale: 1, pContrast: .2, rA: .07, rB: .12, dOn: true, dAmt: .3 }),
+  M('Cemento', { mA: '#a6a39d', mB: '#8b8882', pat: 6, pScale: 9, pContrast: .3, rA: .9, rB: .95, hAmp: .15, dOn: true, dAmt: .6 }),
+  M('Toon piatto', { mA: '#e0523a', mB: '#e0523a', pat: 0, rA: .7, rB: .7, wOn: true, wCol: '#ffb199', wRough: .6, wMetal: 0, wW: .12, wIrr: 0, dOn: true, dCol: '#5a1c14', dAmt: .9, dAO: .3 }),
+  M('Oro toon', { mA: '#f2b33a', mB: '#f2b33a', pat: 0, rA: .5, rB: .5, wOn: true, wCol: '#fff1b0', wRough: .3, wMetal: 0, wW: .12, wIrr: 0, dOn: true, dCol: '#7a4a10', dAmt: .9, dAO: .3 }),
+  M('Neon', { mA: '#151515', mB: '#151515', pat: 0, rA: .3, rB: .3, eMode: 1, eCol: '#36e1ff', eAmt: 1 }),
+];
+let customMats = LS.get('materials', []);
+const prevScene = new THREE.Scene(), prevCam = new THREE.PerspectiveCamera(30, 1, .1, 10);
+prevCam.position.set(0, 0, 3.6); prevCam.lookAt(0, 0, 0); prevScene.add(new THREE.Mesh(new THREE.SphereGeometry(1, 48, 32), prevMat));
+let prevRT = null; const prevBuf = new Uint8Array(128 * 128 * 4);
+function matPreview(m, size = 96) {
+  prevRT ||= new THREE.WebGLRenderTarget(128, 128, { depthBuffer: true });
+  setMatUniforms(m, 1, true);
+  renderer.setRenderTarget(prevRT); renderer.setClearColor(0x000000, 0); renderer.clear(); renderer.render(prevScene, prevCam);
+  renderer.readRenderTargetPixels(prevRT, 0, 0, 128, 128, prevBuf);
+  const c = document.createElement('canvas'); c.width = c.height = 128; const x = c.getContext('2d'), id = x.createImageData(128, 128);
+  for (let y = 0; y < 128; y++) id.data.set(prevBuf.subarray((127 - y) * 512, (128 - y) * 512), y * 512);
+  x.putImageData(id, 0, 0);
+  if (size === 128) return c; const o = document.createElement('canvas'); o.width = o.height = size; o.getContext('2d').drawImage(c, 0, 0, size, size); return o;
+}
+let libBuilt = false;
+function buildMatLib() {
+  const box = $('#matLib'); box.textContent = '';
+  const add = (m, custom, i) => {
+    const b = document.createElement('button'); b.className = 'tile mat'; b.title = m.name;
+    b.append(matPreview(m, 96)); const sp = document.createElement('span'); sp.textContent = m.name; b.append(sp);
+    b.onclick = () => applyMaterial(m);
+    if (custom) { const x = document.createElement('i'); x.textContent = '×'; x.title = 'Elimina'; x.onclick = ev => { ev.stopPropagation(); if (x.dataset.arm) { customMats.splice(i, 1); LS.set('materials', customMats); buildMatLib(); } else { x.dataset.arm = 1; x.textContent = 'ok?'; toast('Tocca di nuovo per eliminare il materiale'); } }; b.append(x); }
+    box.append(b);
+  };
+  MAT_PRESETS.forEach(m => add(m, false));
+  customMats.forEach((m, i) => add(m, true, i));
+  libBuilt = true;
+}
+function applyMaterial(preset) {
+  const m = { ...MDEF, ...preset };
+  const cur = layers[active];
+  if (S.matMode === 'replace' && cur.kind === 'mat') { cur.mat = m; cur.name = m.name; setMatChannels(cur); cur.matDirty = true; markDirty(); refreshLayers(); toast('Materiale sostituito: ' + m.name); }
+  else layerOp(() => { const L = newLayer(m.name, 'mat'); L.mat = m; setMatChannels(L); ensureMask(L, true); L.matDirty = true; layers.splice(active + 1, 0, L); active++; S.target = 'mask'; });
+  if (m.dOn && m.dAO > 0 && geo.attributes.ao.array.every(v => v === 1)) computeAO().then(() => { layers.forEach(L => { if (L.kind === 'mat') L.matDirty = true; }); markDirty(); });
+  $('#secMatEdit').classList.remove('closed');
+}
+function setMatChannels(L) { const m = L.mat; L.ch.color.on = L.ch.rough.on = L.ch.metal.on = true; L.ch.height.on = m.hAmp > 0 || m.wOn; L.ch.emit.on = m.eMode > 0; }
+const MAT_UI = [
+  { h: 'Base' }, { k: 'mA', l: 'Colore A', t: 'color' }, { k: 'mB', l: 'Colore B', t: 'color' }, { k: 'pat', l: 'Motivo', t: 'select', o: PAT_NAMES },
+  { k: 'pScale', l: 'Scala', a: .2, b: 30, s: .1 }, { k: 'pContrast', l: 'Contrasto' }, { k: 'pWarp', l: 'Deformazione' }, { k: 'pSeed', l: 'Seme', a: 0, b: 100, s: 1 },
+  { h: 'Superficie' }, { k: 'rA', l: 'Rugosità A' }, { k: 'rB', l: 'Rugosità B' }, { k: 'metal', l: 'Metallo' }, { k: 'hAmp', l: 'Rilievo' },
+  { h: 'Usura bordi', tog: 'wOn' }, { k: 'wCol', l: 'Colore', t: 'color' }, { k: 'wRough', l: 'Rugosità' }, { k: 'wMetal', l: 'Metallo' }, { k: 'wW', l: 'Larghezza', a: .01 }, { k: 'wIrr', l: 'Irregolarità' },
+  { h: 'Sporco', tog: 'dOn' }, { k: 'dCol', l: 'Colore', t: 'color' }, { k: 'dAmt', l: 'Quantità', b: 1.5 }, { k: 'dRough', l: 'Rugosità' }, { k: 'dAO', l: 'Cavità ↔ AO' }, { k: 'dTh', l: 'Soglia', a: -.5, b: .9 },
+  { h: 'Emissione' }, { k: 'eMode', l: 'Sorgente', t: 'select', o: ['Nessuna', 'Uniforme', 'Motivo', 'Motivo inverso'] }, { k: 'eCol', l: 'Colore', t: 'color' }, { k: 'eAmt', l: 'Intensità' },
+];
+function buildMatUI() {
+  const box = $('#matEdit'); box.textContent = '';
+  MAT_UI.forEach(u => {
+    if (u.h) {
+      const h = document.createElement('div'); h.className = 'mh'; const t = document.createElement('span'); t.textContent = u.h; h.append(t);
+      if (u.tog) { const lab = document.createElement('label'); lab.className = 'chk'; const c = document.createElement('input'); c.type = 'checkbox'; c.id = 'm_' + u.tog; c.setAttribute('aria-label', u.h); c.onchange = () => matSet(u.tog, c.checked); lab.append(c); h.append(lab); }
+      box.append(h); return;
+    }
+    const row = document.createElement('div'); row.className = 'row';
+    const lab = document.createElement('label'); lab.textContent = u.l; lab.htmlFor = 'm_' + u.k; row.append(lab);
+    let el;
+    if (u.t === 'color') { el = document.createElement('input'); el.type = 'color'; el.oninput = () => matSet(u.k, el.value); }
+    else if (u.t === 'select') { el = document.createElement('select'); u.o.forEach((o, i) => { const op = document.createElement('option'); op.value = i; op.textContent = o; el.append(op); }); el.onchange = () => matSet(u.k, +el.value); }
+    else { el = document.createElement('input'); el.type = 'range'; el.min = u.a ?? 0; el.max = u.b ?? 1; el.step = u.s ?? .01; el.oninput = () => { matSet(u.k, +el.value); out.textContent = (+el.value).toFixed(u.s === 1 ? 0 : 2); }; }
+    el.id = 'm_' + u.k; row.append(el);
+    const out = document.createElement('output'); if (!u.t) row.append(out);
+    box.append(row);
+  });
+}
+let matThumbT = 0;
+function matSet(k, v) {
+  const L = layers[active]; if (L.kind !== 'mat') return;
+  L.mat[k] = v;
+  if (['hAmp', 'wOn', 'eMode'].includes(k)) { setMatChannels(L); refreshLayers(); }
+  if ((k === 'dAO' || k === 'dOn') && L.mat.dOn && L.mat.dAO > 0 && geo.attributes.ao.array.every(x => x === 1)) computeAO().then(() => { L.matDirty = true; markDirty(); });
+  L.matDirty = true; markDirty();
+  clearTimeout(matThumbT); matThumbT = setTimeout(refreshThumbs, 250);
+}
+function syncMatUI(L) {
+  MAT_UI.forEach(u => {
+    if (u.tog) { const c = $('#m_' + u.tog); if (c) c.checked = !!L.mat[u.tog]; }
+    if (!u.k) return; const el = $('#m_' + u.k); if (!el) return; el.value = L.mat[u.k];
+    if (!u.t && el.nextElementSibling) el.nextElementSibling.textContent = (+L.mat[u.k]).toFixed(u.s === 1 ? 0 : 2);
+  });
+  $('#matName').value = L.mat.name || '';
+}
+buildMatUI();
+$('#mRaster').onclick = () => $('#fRaster').click();
+$$('#segMatMode button').forEach(b => b.onclick = () => { S.matMode = b.dataset.v; $$('#segMatMode button').forEach(x => x.classList.toggle('on', x === b)); });
+$('#matSave').onclick = () => {
+  const L = layers[active]; if (L.kind !== 'mat') return toast('Seleziona un livello materiale');
+  const name = ($('#matName').value || L.mat.name || 'Materiale').trim().slice(0, 28);
+  const m = { ...L.mat, name }; const i = customMats.findIndex(x => x.name === name);
+  if (i >= 0) customMats[i] = m; else customMats.push(m);
+  LS.set('materials', customMats); L.mat.name = name; buildMatLib(); toast('Materiale salvato: ' + name);
+};
+$('#matExport').onclick = () => {
+  if (!customMats.length) return toast('Nessun materiale personalizzato da esportare');
+  saveFile('pinto_materiali.json', new Blob([JSON.stringify({ app: 'Pinto', type: 'materials', v: 1, materials: customMats }, null, 1)], { type: 'application/json' }));
+};
+$('#matImport').onclick = () => $('#fMat').click();
+$('#fMat').onchange = async e => { const f = e.target.files[0]; e.target.value = ''; if (f) { try { importMatLib(JSON.parse(await f.text())); } catch (err) { toast('File materiali non valido'); } } };
+function importMatLib(d) {
+  if (d.type !== 'materials' || !Array.isArray(d.materials)) throw new Error('non è una libreria materiali');
+  let n = 0; d.materials.forEach(m => { if (!m || typeof m.name !== 'string') return; const c = { ...MDEF, ...m, name: String(m.name).slice(0, 28) }; const i = customMats.findIndex(x => x.name === c.name); if (i >= 0) customMats[i] = c; else customMats.push(c); n++; });
+  LS.set('materials', customMats); buildMatLib(); toast(n + ' materiali importati');
+}
+document.querySelector('#panel section[data-sec="mats"] .hd').addEventListener('click', () => { if (!libBuilt) setTimeout(buildMatLib, 30); });
 
 // ------------------------------------------------------------------ colore + selettore HSB
 const PALETTE = ['#1b1b1f', '#f4efe6', '#e0523a', '#ff8a1f', '#f6d84a', '#7bbf5a', '#2f8f6b', '#3a8fd8', '#2c4a9a', '#8a5ad6', '#d65aa0', '#8a5a3a', '#c9a27a', '#6d7178'];
@@ -1379,7 +1631,7 @@ const drawOp = vSlider($('#vsOp'), () => S.opacity, t => S.opacity = Math.max(.0
 
 // ------------------------------------------------------------------ binding pannello
 const pct = v => Math.round(v * 100) + '%';
-const ranges = { sHard: ['hard', v => Math.round(v * 100)], sSpacing: ['spacing', pct], sFlow: ['flow', pct], sRot: ['rot', v => v + '°'], sJitSize: ['jitSize', v => Math.round(v * 100)], sJitRot: ['jitRot', v => Math.round(v * 100)], sStab: ['stab', v => Math.round(v * 100)], sLazy: ['lazy', v => v + 'px'], sMinSize: ['minSize', pct], sCurvTh: ['curvTh', v => v.toFixed(2)], sValue: ['value', v => v.toFixed(2)], sEdgeW: ['edgeW', pct], sEdgeIrr: ['edgeIrr', pct] };
+const ranges = { sHard: ['hard', v => Math.round(v * 100)], sSpacing: ['spacing', pct], sFlow: ['flow', pct], sRot: ['rot', v => v + '°'], sJitSize: ['jitSize', v => Math.round(v * 100)], sJitRot: ['jitRot', v => Math.round(v * 100)], sStab: ['stab', v => Math.round(v * 100)], sLazy: ['lazy', v => v + 'px'], sMinSize: ['minSize', pct], sCurvTh: ['curvTh', v => v.toFixed(2)], sValue: ['value', v => v.toFixed(2)], sEdgeW: ['edgeW', pct], sEdgeIrr: ['edgeIrr', pct], sPCurve: ['pCurve', v => v.toFixed(2)], sTaper: ['taperIn', v => v + 'px'], sGrainScale: ['grainScale', v => v.toFixed(2) + '×'], sGrainAmt: ['grainAmt', pct] };
 Object.entries(ranges).forEach(([id, [k, f]]) => { $('#' + id).oninput = e => { S[k] = +e.target.value; e.target.nextElementSibling.textContent = f(S[k]); if (k === 'value') syncSwatch(); }; });
 const baseR = { bRough: ['rough', v => v.toFixed(2)], bMetal: ['metal', v => v.toFixed(2)] };
 Object.entries(baseR).forEach(([id, [k, f]]) => { $('#' + id).oninput = e => { S.base[k] = +e.target.value; e.target.nextElementSibling.textContent = f(S.base[k]); markDirty(k); }; });
@@ -1401,6 +1653,7 @@ $$('#segTarget button').forEach(b => b.onclick = () => {
   const L = layers[active]; S.target = b.dataset.v;
   if (S.target !== 'mask' && L.kind === 'paint') { ensureCh(L, S.target); markDirty(S.target); }
   if (S.target !== 'mask' && L.kind === 'fill') toast('Riempimento: regola i valori nel pannello Riempimento');
+  if (S.target !== 'mask' && L.kind === 'mat') toast('Materiale: regola i parametri, dipingi la maschera');
   if (S.target === 'mask' && !L.mask) { snapStruct(); ensureMask(L, true); markDirty(); }
   if (S.target === 'height' || S.target === 'rough' || S.target === 'metal') { if (S.viewCh === 0 && S.target === 'height' && S.bump === 0) S.bump = 1; }
   refreshLayers(); syncTarget();
@@ -1456,22 +1709,149 @@ $('#fStencil').onchange = e => { const f = e.target.files[0]; if (f) loadStencil
 $('#bStEdit').onclick = () => { if (!stImg) return toast('Carica prima un\'immagine'); stEdit = !stEdit; $('#bStEdit').classList.toggle('on', stEdit); S.st.on = true; syncUI(); toast(stEdit ? 'Sposta lo stencil con le dita' : 'Stencil fissato'); };
 $('#bStReset').onclick = centerStencil;
 $('#bTip').onclick = () => $('#fTip').click();
-$('#fTip').onchange = e => {
-  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
-  const im = new Image(); im.onload = () => {
-    const c = document.createElement('canvas'); c.width = c.height = 256; const x = c.getContext('2d');
-    const s = Math.min(256 / im.width, 256 / im.height); x.drawImage(im, (256 - im.width * s) / 2, (256 - im.height * s) / 2, im.width * s, im.height * s);
-    const id = x.getImageData(0, 0, 256, 256), d = id.data;
-    let opaque = true, corner = 0; for (let i = 3; i < d.length; i += 4) if (d[i] < 250) { opaque = false; break; }
-    [0, 255, 255 * 256, 256 * 256 - 1].forEach(p => corner += d[p * 4]);
+$('#fTip').onchange = e => { const fs = [...e.target.files]; e.target.value = ''; fs.forEach(importBrushFile); };
+// normalizza un'immagine in una punta 256×256 (bianco = dipinge); inverte da sola il nero su bianco
+function toTipCanvas(src, w, h, forceGray) {
+  const c = document.createElement('canvas'); c.width = c.height = 256; const x = c.getContext('2d');
+  x.fillStyle = '#000'; x.fillRect(0, 0, 256, 256);
+  const s = Math.min(240 / w, 240 / h); x.drawImage(src, (256 - w * s) / 2, (256 - h * s) / 2, w * s, h * s);
+  const id = x.getImageData(0, 0, 256, 256), d = id.data;
+  if (!forceGray) {
+    const t = document.createElement('canvas'); t.width = t.height = 256; const tx = t.getContext('2d'); tx.drawImage(src, (256 - w * s) / 2, (256 - h * s) / 2, w * s, h * s);
+    const td = tx.getImageData(0, 0, 256, 256).data; let opaque = true; for (let i = 3; i < td.length; i += 4) if (td[i] < 250 && td[i] > 0) { opaque = false; break; }
+    let corner = 0; [[20, 20], [235, 20], [20, 235], [235, 235]].forEach(([a, b]) => corner += td[(b * 256 + a) * 4]);
     const inv = opaque && corner / 4 > 127;
-    for (let i = 0; i < d.length; i += 4) { const l = (d[i] * .299 + d[i + 1] * .587 + d[i + 2] * .114) / 255; const v = opaque ? (inv ? 1 - l : l) : d[i + 3] / 255; d[i] = d[i + 1] = d[i + 2] = Math.round(v * 255); d[i + 3] = 255; }
+    for (let i = 0; i < d.length; i += 4) { const l = (td[i] * .299 + td[i + 1] * .587 + td[i + 2] * .114) / 255; const v = td[i + 3] === 0 ? 0 : opaque ? (inv ? 1 - l : l) : (td[i + 3] / 255) * (inv ? 1 : 1); d[i] = d[i + 1] = d[i + 2] = Math.round(clamp(v, 0, 1) * 255); d[i + 3] = 255; }
     x.putImageData(id, 0, 0);
-    const tid = 'c' + Date.now().toString(36); registerTip(tid, f.name.replace(/\.[^.]+$/, '').slice(0, 14), c, true); saveCustomTips();
-    S.tip = tid; buildTips(); toast('Punta importata');
+  }
+  return c;
+}
+function grayToCanvas(px, w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d'), id = x.createImageData(w, h); for (let i = 0; i < w * h; i++) { id.data[i * 4] = id.data[i * 4 + 1] = id.data[i * 4 + 2] = px[i]; id.data[i * 4 + 3] = 255; } x.putImageData(id, 0, 0); return c; }
+function addImportedBrush(name, tipC, opts = {}) {
+  const tid = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+  registerTip(tid, name.slice(0, 16), tipC, true, opts.grain || null);
+  const p = { name: name.slice(0, 22), tip: tid, hard: 1, spacing: clamp(opts.spacing ?? .12, .02, 1), flow: 1, jitSize: opts.jitSize || 0, jitRot: opts.jitRot || 0, follow: !!opts.follow, air: false, pressSize: true, minSize: .2, pressOp: !!opts.pressOp, rot: 0, grainScale: opts.grainScale || 1, grainAmt: opts.grain ? 1 : 0, imported: true };
+  customPresets.push(p);
+  return p;
+}
+async function importBrushFile(f) {
+  const n = f.name.toLowerCase(), base = f.name.replace(/\.[^.]+$/, '');
+  try {
+    let list = [];
+    if (n.endsWith('.abr')) {
+      const imgs = parseABR(await f.arrayBuffer());
+      if (!imgs.length) throw new Error('nessun pennello campionato nel file (forse solo pennelli calcolati)');
+      imgs.slice(0, 60).forEach((im, i) => list.push(addImportedBrush(`${base} ${i + 1}`, toTipCanvas(grayToCanvas(im.px, im.w, im.h), im.w, im.h, false), { spacing: .1 })));
+    } else if (n.endsWith('.brushset') || n.endsWith('.brush') || n.endsWith('.zip')) {
+      const z = await unzip(await f.arrayBuffer());
+      const dirs = new Map();
+      for (const e of z.files) { const m = e.name.match(/^(.*?)(?:\/)?(Shape\.png|Grain\.png|Brush\.archive)$/i); if (m) { const d = m[1]; if (!dirs.has(d)) dirs.set(d, {}); dirs.get(d)[m[2].toLowerCase()] = e; } }
+      for (const [d, ent] of dirs) {
+        if (!ent['shape.png']) continue;
+        let name = d.split('/').pop() || base, spacing = .1, jit = 0;
+        if (ent['brush.archive']) { try { const info = procreateInfo(bplist(await z.read(ent['brush.archive']))); if (info.name) name = info.name; if (info.spacing != null) spacing = info.spacing; jit = info.jitter || 0; } catch { } }
+        const sh = await blobImg(await z.read(ent['shape.png']));
+        let grain = null;
+        if (ent['grain.png']) { const gi = await blobImg(await z.read(ent['grain.png'])); grain = document.createElement('canvas'); grain.width = grain.height = 256; const gx = grain.getContext('2d'); gx.drawImage(gi, 0, 0, 256, 256); }
+        list.push(addImportedBrush(name, toTipCanvas(sh, sh.naturalWidth, sh.naturalHeight, false), { spacing, grain, jitSize: jit }));
+      }
+      if (!list.length) throw new Error('nessuna Shape.png trovata');
+    } else if (f.type.startsWith('image/')) {
+      const im = await blobImg(f); list.push(addImportedBrush(base, toTipCanvas(im, im.naturalWidth, im.naturalHeight, false)));
+    } else throw new Error('formato non supportato');
+    LS.set('presets', customPresets); saveCustomTips();
+    applyPreset(list[0]); buildTips(); buildPresets();
+    toast(`${list.length} pennell${list.length === 1 ? 'o importato' : 'i importati'} da ${f.name}`);
+  } catch (err) { console.error(err); toast('Import pennelli: ' + err.message); }
+}
+const blobImg = b => loadImgEarly(URL.createObjectURL(b instanceof Blob ? b : new Blob([b])));
+// --- ZIP (Procreate .brushset/.brush) con DecompressionStream
+async function unzip(buf) {
+  const dv = new DataView(buf); let e = buf.byteLength - 22;
+  while (e >= 0 && dv.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) throw new Error('archivio non valido');
+  const n = dv.getUint16(e + 10, true); let p = dv.getUint32(e + 16, true); const files = [], td = new TextDecoder();
+  for (let i = 0; i < n && dv.getUint32(p, true) === 0x02014b50; i++) {
+    const meth = dv.getUint16(p + 10, true), csz = dv.getUint32(p + 20, true), nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true), lo = dv.getUint32(p + 42, true);
+    files.push({ name: td.decode(new Uint8Array(buf, p + 46, nl)), meth, csz, lo }); p += 46 + nl + xl + cl;
+  }
+  return { files, async read(f) {
+    const nl = dv.getUint16(f.lo + 26, true), xl = dv.getUint16(f.lo + 28, true), data = new Uint8Array(buf, f.lo + 30 + nl + xl, f.csz);
+    if (f.meth === 0) return data;
+    if (f.meth === 8) return new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+    throw new Error('compressione zip non supportata');
+  } };
+}
+// --- binary plist (Brush.archive di Procreate, NSKeyedArchiver)
+function bplist(u8) {
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), tr = u8.length - 32;
+  const offSize = u8[tr + 6], refSize = u8[tr + 7], num = Number(dv.getBigUint64(tr + 8)), top = Number(dv.getBigUint64(tr + 16)), offTab = Number(dv.getBigUint64(tr + 24));
+  const rd = (o, n) => { let v = 0; for (let i = 0; i < n; i++) v = v * 256 + u8[o + i]; return v; };
+  const offs = []; for (let i = 0; i < num; i++) offs.push(rd(offTab + i * offSize, offSize));
+  const parse = (idx, depth = 0) => {
+    if (depth > 40) return null;
+    const o = offs[idx], m = u8[o], t = m >> 4, c = m & 15;
+    const len = () => { if (c !== 15) return [c, o + 1]; const mm = u8[o + 1], nb = 1 << (mm & 15); return [rd(o + 2, nb), o + 2 + nb]; };
+    switch (t) {
+      case 0: return m === 9 ? true : m === 8 ? false : null;
+      case 1: { const nb = 1 << c; return nb === 8 ? Number(dv.getBigInt64(o + 1)) : rd(o + 1, nb); }
+      case 2: return c === 2 ? dv.getFloat32(o + 1) : dv.getFloat64(o + 1);
+      case 4: { const [l, st] = len(); return u8.slice(st, st + l); }
+      case 5: { const [l, st] = len(); return String.fromCharCode(...u8.slice(st, st + l)); }
+      case 6: { const [l, st] = len(); let r = ''; for (let i = 0; i < l; i++) r += String.fromCharCode(dv.getUint16(st + i * 2)); return r; }
+      case 8: return { UID: rd(o + 1, c + 1) };
+      case 10: { const [l, st] = len(); const a = []; for (let i = 0; i < l; i++) a.push(parse(rd(st + i * refSize, refSize), depth + 1)); return a; }
+      case 13: { const [l, st] = len(); const d = {}; for (let i = 0; i < l; i++) d[parse(rd(st + i * refSize, refSize), depth + 1)] = parse(rd(st + (l + i) * refSize, refSize), depth + 1); return d; }
+    }
+    return null;
   };
-  im.src = URL.createObjectURL(f);
-};
+  return parse(top);
+}
+function procreateInfo(pl) {
+  const objs = pl.$objects || [], res = v => (v && v.UID !== undefined) ? objs[v.UID] : v;
+  const root = res(pl.$top?.root) || {};
+  const num = k => { const v = res(root[k]); return typeof v === 'number' ? v : null; };
+  return { name: typeof res(root.name) === 'string' ? res(root.name) : null, spacing: num('plotSpacing'), jitter: num('plotJitter') };
+}
+// --- Photoshop .abr (v1/v2 e v6/v10, pennelli campionati)
+function parseABR(buf) {
+  const dv = new DataView(buf), out = [], ver = dv.getUint16(0);
+  const decode = (q, w, h, depth, comp) => {
+    if (w <= 0 || h <= 0 || w > 6000 || h > 6000) throw 0;
+    const bpp = depth >> 3, px = new Uint8Array(w * h);
+    if (!comp) { for (let i = 0; i < w * h; i++) px[i] = dv.getUint8(q + i * bpp); }
+    else {
+      const counts = []; for (let y = 0; y < h; y++) counts.push(dv.getUint16(q + y * 2)); let r = q + h * 2, o = 0;
+      for (let y = 0; y < h; y++) { const end = r + counts[y]; while (r < end) { let n = dv.getInt8(r++); if (n === -128) continue; if (n < 0) { n = -n + 1; const v = dv.getUint8(r++); for (let k = 0; k < n && o < px.length; k++) px[o++] = v; } else { for (let k = 0; k <= n && o < px.length; k++) px[o++] = dv.getUint8(r++); } } }
+    }
+    return { w, h, px };
+  };
+  if (ver === 1 || ver === 2) {
+    const count = dv.getUint16(2); let p = 4;
+    for (let b = 0; b < count && p < buf.byteLength; b++) {
+      const type = dv.getUint16(p), size = dv.getUint32(p + 2), st = p + 6;
+      if (type === 2) { try { let q = st + 4 + 2; if (ver === 2) { const nl = dv.getUint32(q); q += 4 + nl * 2; } q += 1 + 8; const top = dv.getInt32(q), left = dv.getInt32(q + 4), bottom = dv.getInt32(q + 8), right = dv.getInt32(q + 12); q += 16; const depth = dv.getUint16(q), comp = dv.getUint8(q + 2); out.push(decode(q + 3, right - left, bottom - top, depth, comp)); } catch { } }
+      p = st + size;
+    }
+    return out;
+  }
+  if (ver !== 6 && ver !== 10) throw new Error('versione ABR ' + ver + ' non supportata');
+  const sub = dv.getUint16(2); let p = 4;
+  while (p + 12 <= buf.byteLength) {
+    const sig = String.fromCharCode(...new Uint8Array(buf, p, 4)), key = String.fromCharCode(...new Uint8Array(buf, p + 4, 4)), len = dv.getUint32(p + 8), ds = p + 12;
+    if (sig !== '8BIM') break;
+    if (key === 'samp') {
+      let q = ds; const end = ds + len;
+      while (q + 4 < end) {
+        const bl = dv.getUint32(q); let be = bl; while (be % 4) be++; const next = q + 4 + be;
+        try { let r = q + 4 + (sub === 1 ? 47 : 301); const top = dv.getInt32(r), left = dv.getInt32(r + 4), bottom = dv.getInt32(r + 8), right = dv.getInt32(r + 12); r += 16; const depth = dv.getUint16(r), comp = dv.getUint8(r + 2); out.push(decode(r + 3, right - left, bottom - top, depth, comp)); } catch { }
+        if (next <= q) break; q = next;
+      }
+    }
+    p = ds + len;
+  }
+  return out;
+}
 $('#bSavePreset').onclick = () => {
   const p = { name: 'Mio ' + (customPresets.length + 1) }; PKEYS.forEach(k => p[k] = S[k]);
   customPresets.push(p); LS.set('presets', customPresets);
@@ -1493,12 +1873,13 @@ $('#bAutoUV').onclick = () => {
   toast('UV automatici: livelli azzerati');
 };
 
-// pannelli comprimibili
-const closedSecs = new Set(LS.get('closed', $$('#panel section.closed').map(s => s.dataset.sec)));
+// pannelli comprimibili: all'avvio e a ogni nuovo file sono tutti chiusi
+const closedSecs = new Set($$('#panel section').map(s => s.dataset.sec));
+function collapseAll() { $$('#panel section').forEach(sec => { sec.classList.add('closed'); closedSecs.add(sec.dataset.sec); sec.querySelector('.hd').setAttribute('aria-expanded', 'false'); }); }
 $$('#panel section').forEach(sec => {
   sec.classList.toggle('closed', closedSecs.has(sec.dataset.sec));
   const hd = sec.querySelector('.hd'); hd.setAttribute('role', 'button'); hd.tabIndex = 0;
-  const tog = () => { sec.classList.toggle('closed'); sec.classList.contains('closed') ? closedSecs.add(sec.dataset.sec) : closedSecs.delete(sec.dataset.sec); LS.set('closed', [...closedSecs]); hd.setAttribute('aria-expanded', !sec.classList.contains('closed')); };
+  const tog = () => { sec.classList.toggle('closed'); sec.classList.contains('closed') ? closedSecs.add(sec.dataset.sec) : closedSecs.delete(sec.dataset.sec); hd.setAttribute('aria-expanded', !sec.classList.contains('closed')); };
   hd.onclick = tog; hd.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); tog(); } };
   hd.setAttribute('aria-expanded', !sec.classList.contains('closed'));
 });
@@ -1528,9 +1909,10 @@ async function openFile(f) {
       toast('Carico ' + f.name + '…');
       const g = mergeMeshes(new OBJLoader().parse(await f.text()));
       const had = !!g.attributes.uv;
-      setModel(g, f.name.replace(/\.obj$/i, ''), had ? 'UV dal file' : 'UV automatici');
+      setModel(g, f.name.replace(/\.obj$/i, ''), had ? 'UV dal file' : 'UV automatici'); collapseAll();
       toast(had ? 'Modello caricato' : 'Nessuna UV nel file: create UV automatici');
-    } else if (n.endsWith('.json')) await loadProject(JSON.parse(await f.text()));
+    } else if (n.endsWith('.json')) { const d = JSON.parse(await f.text()); if (d.type === 'materials') importMatLib(d); else { await loadProject(d); collapseAll(); } }
+    else if (/\.(abr|brushset|brush)$/.test(n)) importBrushFile(f);
     else if (f.type.startsWith('image/')) importTexture(f);
     else toast('Formato non riconosciuto');
   } catch (err) { console.error(err); toast('Errore: ' + err.message); }
@@ -1547,7 +1929,7 @@ function importTexture(f) {
 const stage = $('#stage'), drop = $('#drop');
 stage.addEventListener('dragover', e => { e.preventDefault(); drop.style.display = 'grid'; });
 stage.addEventListener('dragleave', () => drop.style.display = 'none');
-stage.addEventListener('drop', e => { e.preventDefault(); drop.style.display = 'none'; const f = e.dataTransfer.files[0]; if (f) openFile(f); });
+stage.addEventListener('drop', e => { e.preventDefault(); drop.style.display = 'none'; [...e.dataTransfer.files].forEach(f => openFile(f)); });
 
 // ------------------------------------------------------------------ export
 let dl = null; (async () => { try { dl = await window.claude?.use?.('downloads'); } catch { } })();
@@ -1646,11 +2028,12 @@ async function saveProject() {
   const ls = [];
   for (const L of layers) {
     const ch = {}; CHK.forEach(k => ch[k] = { on: L.ch[k].on, png: L.ch[k].rt ? rtToCanvas(L.ch[k].rt).toDataURL('image/png') : null });
-    ls.push({ name: L.name, kind: L.kind, opacity: L.opacity, visible: L.visible, blend: L.blend, lock: L.lock, hsv: L.hsv, fill: L.fill, ch,
+    if (L.kind === 'mat') CHK.forEach(k => ch[k].png = null);
+    ls.push({ name: L.name, kind: L.kind, opacity: L.opacity, visible: L.visible, blend: L.blend, lock: L.lock, hsv: L.hsv, fill: L.fill, mat: L.mat || null, ch,
       mask: L.mask ? { on: L.mask.on, inv: L.mask.inv, png: rtToCanvas(L.mask.rt).toDataURL('image/png') } : null });
   }
   const name = safe(modelName);
-  const data = { app: 'Pinto', v: 2, name: modelName, uvSource, size: TS, base: S.base, bump: S.bump, emitStr: S.emitStr, obj: toOBJ(geo, name), layers: ls, active };
+  const data = { app: 'Pinto', v: 3, name: modelName, uvSource, size: TS, base: S.base, bump: S.bump, emitStr: S.emitStr, obj: toOBJ(geo, name), layers: ls, active };
   saveFile(`${name}.pinto.json`, new Blob([JSON.stringify(data)], { type: 'application/json' }));
 }
 async function loadProject(d) {
@@ -1664,6 +2047,7 @@ async function loadProject(d) {
     const L = newLayer(o.name, o.kind || 'paint');
     Object.assign(L, { opacity: o.opacity, visible: o.visible, blend: o.blend, lock: o.lock, hsv: o.hsv || [0, 1, 1] });
     if (o.fill) Object.assign(L.fill, o.fill);
+    if (o.mat) { L.mat = { ...o.mat }; L.matDirty = true; }
     const chs = o.ch || { color: { on: true, png: o.png } };
     for (const k of CHK) {
       const c = chs[k]; L.ch[k].on = !!c?.on;
@@ -1720,5 +2104,5 @@ function boot(saved) {
 const hot = window.claude?.hot;
 try { hot?.snapshot?.(() => JSON.parse(JSON.stringify({ ...S, st: { ...S.st, on: false } }))); } catch { }
 if (hot?.ready) hot.ready(d => boot(d)); else boot(hot?.data);
-window.__pinto = { S, renderer, get layers() { return layers; }, get active() { return active; }, strokeBegin, strokeMove, strokeEnd, hitTest, compositeAll, setTool, camera, genMask, computeAO, refreshLayers, syncUI };
+window.__pinto = { applyMaterial, MAT_PRESETS, importBrushFile, parseABR, S, renderer, get layers() { return layers; }, get active() { return active; }, strokeBegin, strokeMove, strokeEnd, hitTest, compositeAll, setTool, camera, genMask, computeAO, refreshLayers, syncUI };
 }
