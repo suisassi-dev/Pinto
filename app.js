@@ -8,7 +8,7 @@ import { GLTFExporter } from './vendor/jsm/exporters/GLTFExporter.js';
 import { MeshBVH, acceleratedRaycast } from 'three-mesh-bvh';
 
 {
-const VERSION = '0.3';
+const VERSION = '0.4';
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const V3 = THREE.Vector3;
@@ -26,7 +26,7 @@ const isScalar = k => k === 'rough' || k === 'metal' || k === 'height';
 
 // ------------------------------------------------------------------ impostazioni
 const S = {
-  tool: 'brush', color: '#e0523a', value: .5, size: 36, opacity: 1, target: 'color',
+  tool: 'brush', color: '#e0523a', value: .2, chVal: { rough: .2, metal: 1, height: .85 }, autoPreview: true, size: 36, opacity: 1, target: 'color',
   tip: 'round', hard: .75, spacing: .1, flow: 1, rot: 0, jitSize: 0, jitRot: 0, stab: .25, lazy: 0, quick: true,
   follow: false, air: false, pressSize: true, minSize: .15, pressOp: false, penRot: false,
   proj: 'view', occl: true, face: true, curv: 0, curvTh: .15, limit: 'none', finger: false, genTh: .1, edgeW: .25, edgeIrr: .4, pCurve: 1, taperIn: 0, grainScale: 1, grainAmt: 1, matMode: 'new',
@@ -121,11 +121,22 @@ const commitMaskMat = qmat(`uniform sampler2D tL,tS; uniform float sOp,erase; va
 void main(){ float a=texture2D(tL,vUv).a; float s=clamp(texture2D(tS,vUv).r,0.,1.)*sOp; gl_FragColor=vec4(1.,1.,1., erase>.5? a*(1.-s) : a+s*(1.-a)); }`, LU);
 
 // dilatazione: riempie i texel fuori dalle isole UV con il texel valido più vicino (niente cuciture)
-const dilMat = qmat(`uniform sampler2D tC,tM; uniform vec2 px; varying vec2 vUv;
-const vec2 D[8]=vec2[8](vec2(1,0),vec2(-1,0),vec2(0,1),vec2(0,-1),vec2(.7071,.7071),vec2(-.7071,.7071),vec2(.7071,-.7071),vec2(-.7071,-.7071));
-void main(){ vec4 c=texture2D(tC,vUv); if(texture2D(tM,vUv).r>.5){ gl_FragColor=c; return; }
-  for(int r=1;r<=10;r++){ for(int k=0;k<8;k++){ vec2 u=vUv+D[k]*float(r)*px; if(texture2D(tM,u).r>.5){ gl_FragColor=texture2D(tC,u); return; } } }
-  gl_FragColor=c; }`, { tC: { value: null }, tM: { value: null }, px: { value: new THREE.Vector2() } });
+// Dilatazione: ogni texel fuori dalle isole UV prende il colore del texel valido più vicino, su TUTTA la texture.
+// La mappa dei vicini si calcola una volta per modello (jump flood); così niente cuciture né mipmap sporche da lontano.
+const ENC = `vec4 enc(ivec2 p){ return vec4(float(p.x/256),float(p.x-(p.x/256)*256),float(p.y/256),float(p.y-(p.y/256)*256))/255.; }
+ivec2 dec(vec4 t){ ivec4 b=ivec4(t*255.+.5); return ivec2(b.r*256+b.g, b.b*256+b.a); }`;
+const jfaInit = qmat(`uniform sampler2D tM; ${ENC}
+void main(){ ivec2 c=ivec2(gl_FragCoord.xy); gl_FragColor = texelFetch(tM,c,0).r>.5 ? enc(c) : vec4(1.); }`, { tM: { value: null } });
+const jfaStep = qmat(`uniform sampler2D tJ; uniform int k; ${ENC}
+void main(){ ivec2 c=ivec2(gl_FragCoord.xy), sz=textureSize(tJ,0); vec4 best=texelFetch(tJ,c,0); float bd=1e12;
+  if(best.a<1. || best.b<1.){ ivec2 s=dec(best); bd=float((s.x-c.x)*(s.x-c.x)+(s.y-c.y)*(s.y-c.y)); } else best=vec4(1.);
+  for(int j=-1;j<=1;j++) for(int i=-1;i<=1;i++){ ivec2 q=c+ivec2(i,j)*k; if(q.x<0||q.y<0||q.x>=sz.x||q.y>=sz.y) continue;
+    vec4 t=texelFetch(tJ,q,0); if(t.r>=1. && t.g>=1. && t.b>=1. && t.a>=1.) continue; ivec2 s=dec(t);
+    float d=float((s.x-c.x)*(s.x-c.x)+(s.y-c.y)*(s.y-c.y)); if(d<bd){ bd=d; best=t; } }
+  gl_FragColor=best; }`, { tJ: { value: null }, k: { value: 1 } });
+const dilMat = qmat(`uniform sampler2D tC,tN; ${ENC}
+void main(){ ivec2 c=ivec2(gl_FragCoord.xy); vec4 t=texelFetch(tN,c,0);
+  ivec2 s = (t.r>=1. && t.g>=1. && t.b>=1. && t.a>=1.) ? c : dec(t); gl_FragColor=texelFetch(tC,s,0); }`, { tC: { value: null }, tN: { value: null }, px: { value: new THREE.Vector2() } });
 const normalMat = qmat(`uniform sampler2D h; uniform vec2 px; uniform float str; varying vec2 vUv;
 void main(){ float l=texture2D(h,vUv-vec2(px.x,0.)).r, r=texture2D(h,vUv+vec2(px.x,0.)).r, d=texture2D(h,vUv-vec2(0.,px.y)).r, u=texture2D(h,vUv+vec2(0.,px.y)).r;
   vec3 n=normalize(vec3((l-r)*str,(d-u)*str,1.)); gl_FragColor=vec4(n*.5+.5,1.); }`, { h: { value: null }, px: { value: new THREE.Vector2() }, str: { value: 1 } });
@@ -353,7 +364,7 @@ const raycaster = new THREE.Raycaster(); raycaster.firstHitOnly = true;
 let geo = null, viewMesh = null, uvMesh = null, wire = null, uvLines = null, modelName = 'Sfera demo', uvSource = '', weld = null, nParts = 1, nIsles = 1;
 let TS = 2048;
 let layers = [], active = 0;
-let strokeRT, scratch, compRT, uvMaskRT, depthRT, snapRT;
+let strokeRT, scratch, compRT, uvMaskRT, depthRT, snapRT, nearRT;
 const disp = {};
 const pool = [];
 const getRT = () => pool.pop() || mkRT(TS, TS);
@@ -489,7 +500,7 @@ function allocTargets(size) {
   for (const k of CHK) { disp[k] = mkRT(TS, TS, { generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter }); disp[k].texture.anisotropy = aniso; }
   dispU.map.value = disp.color.texture; dispU.rMap.value = disp.rough.texture; dispU.mMap.value = disp.metal.texture;
   dispU.hMap.value = disp.height.texture; dispU.eMap.value = disp.emit.texture;
-  dilMat.uniforms.px.value.set(1 / TS, 1 / TS); normalMat.uniforms.px.value.set(1 / TS, 1 / TS);
+  normalMat.uniforms.px.value.set(1 / TS, 1 / TS);
   DU.texel.value.set(1 / TS, 1 / TS);
   markDirty();
 }
@@ -497,6 +508,14 @@ function renderUVMask() {
   uvMesh.material = maskMat;
   clearRT(uvMaskRT);
   renderer.render(uvScene, quadCam);
+  // mappa del texel valido più vicino (jump flood, log2(TS)+1 passate)
+  const o = { minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter };
+  nearRT?.dispose(); nearRT = mkRT(TS, TS, o); const tmp = mkRT(TS, TS, o);
+  jfaInit.uniforms.tM.value = uvMaskRT.texture; pass(jfaInit, nearRT, true);
+  let a = nearRT, b = tmp;
+  for (let k = TS >> 1; k >= 1; k >>= 1) { jfaStep.uniforms.tJ.value = a.texture; jfaStep.uniforms.k.value = k; pass(jfaStep, b, true); [a, b] = [b, a]; }
+  jfaStep.uniforms.tJ.value = a.texture; jfaStep.uniforms.k.value = 1; pass(jfaStep, b, true); [a, b] = [b, a];
+  nearRT = a; b.dispose();
 }
 const hexToV = (h, v = new V3()) => { const n = parseInt(h.slice(1), 16); return v.set((n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255); };
 const vToHex = v => '#' + [v.x, v.y, v.z].map(x => Math.round(clamp(x, 0, 1) * 255).toString(16).padStart(2, '0')).join('');
@@ -646,7 +665,7 @@ function compositeCh(k) {
   let any = false;
   layers.forEach(L => { if (L.visible && chActive(L, k)) { drawLayer(L, k, compRT, { preview: true }); any = true; } });
   if (!any && k !== 'color') { fillMat.uniforms.c.value.set(b, b, b, 1); pass(fillMat, disp[k], true); return; } // pass (non clear) per aggiornare anche le mipmap
-  dilMat.uniforms.tC.value = compRT.texture; dilMat.uniforms.tM.value = uvMaskRT.texture;
+  dilMat.uniforms.tC.value = compRT.texture; dilMat.uniforms.tN.value = nearRT.texture;
   pass(dilMat, disp[k], true);
 }
 function compositeAll(force) { layers.forEach(L => { if (L.kind === 'mat' && L.matDirty) regenMat(L); }); for (const k of CHK) if (force || dirty.has(k)) compositeCh(k); dirty.clear(); }
@@ -665,7 +684,7 @@ function renderView(target = null, forSnap = false) {
   if (S.view === 'uv') { uvLines.visible = !forSnap; renderer.render(sceneUV, uvCam); }
   else {
     dispU.lit.value = (S.lit && !forSnap) ? 1 : 0; dispU.camPos.value.copy(camera.position); dispU.key.value.copy(lightDir());
-    dispU.bump.value = S.bump * (geo.boundingSphere?.radius || 1) * .03; dispU.emitStr.value = S.emitStr;
+    dispU.bump.value = S.bump * (geo.boundingSphere?.radius || 1) * .09; dispU.emitStr.value = S.emitStr;
     hexToV(S.bg, dispU.bg.value);
     wire.visible = S.wire && !forSnap; renderer.render(scene3d, camera);
   }
@@ -1576,10 +1595,11 @@ document.querySelector('#panel section[data-sec="mats"] .hd').addEventListener('
 // ------------------------------------------------------------------ colore + selettore HSB
 const PALETTE = ['#1b1b1f', '#f4efe6', '#e0523a', '#ff8a1f', '#f6d84a', '#7bbf5a', '#2f8f6b', '#3a8fd8', '#2c4a9a', '#8a5ad6', '#d65aa0', '#8a5a3a', '#c9a27a', '#6d7178'];
 let recent = [];
-function setColor(h) { S.color = h; $('#colorIn').value = h; $('#hexOut').textContent = h.toUpperCase(); syncSwatch(); drawHSB(); }
+function setColor(h) { S.color = h; $('#colorIn').value = h; $('#hexOut').textContent = h.toUpperCase(); syncSwatch(); drawHSB(); markSel(); }
+function markSel() { $$('#palette button,#recent button,#hsbRecent button').forEach(b => b.classList.toggle('sel', !isScalar(S.target) && S.target !== 'mask' && b.title.toLowerCase() === S.color.toLowerCase())); }
 function syncSwatch() { $('#swatch').style.background = isScalar(S.target) ? `rgb(${[0, 0, 0].map(() => Math.round(S.value * 255)).join(',')})` : S.target === 'mask' ? 'repeating-conic-gradient(#fff 0 25%,#222 0 50%) 0 0/12px 12px' : S.color; }
 function addRecent(h) { recent = [h, ...recent.filter(x => x !== h)].slice(0, 14); drawSw($('#recent'), recent); drawSw($('#hsbRecent'), recent); }
-function drawSw(box, arr) { box.textContent = ''; arr.forEach(h => { const b = document.createElement('button'); b.style.background = h; b.title = h; b.onclick = () => setColor(h); box.append(b); }); }
+function drawSw(box, arr) { box.textContent = ''; arr.forEach(h => { const b = document.createElement('button'); b.style.background = h; b.title = h; b.setAttribute('aria-label', 'Colore ' + h); b.onclick = () => setColor(h); box.append(b); }); markSel?.(); }
 drawSw($('#palette'), PALETTE);
 $('#colorIn').oninput = e => setColor(e.target.value);
 const hsbState = { h: 0, s: 1, v: 1 };
@@ -1608,10 +1628,10 @@ function hsbPos(e) { const r = hsbC.getBoundingClientRect(); return { x: (e.clie
 function hsbApply(p) {
   if (hsbDrag === 'ring') { let a = Math.atan2(p.y - HS / 2, p.x - HS / 2) + Math.PI / 2; if (a < 0) a += 2 * Math.PI; hsbState.h = a / (2 * Math.PI); }
   else { const x0 = HS / 2 - SQ / 2; hsbState.s = clamp((p.x - x0) / SQ, 0, 1); hsbState.v = clamp(1 - (p.y - x0) / SQ, 0, 1); }
-  const h = hsbState.h; S.color = hsvToHex(h, hsbState.s, hsbState.v); $('#colorIn').value = S.color; $('#hexOut').textContent = S.color.toUpperCase(); syncSwatch(); drawHSB(false);
+  const h = hsbState.h; S.color = hsvToHex(h, hsbState.s, hsbState.v); $('#colorIn').value = S.color; $('#hexOut').textContent = S.color.toUpperCase(); syncSwatch(); drawHSB(false); markSel();
 }
 $('#hsbHex').onchange = e => { const v = e.target.value.trim(); if (/^#?[0-9a-f]{6}$/i.test(v)) setColor((v[0] === '#' ? v : '#' + v).toLowerCase()); };
-$('#hsbVal').oninput = e => { S.value = +e.target.value; $('#hsbValOut').textContent = S.value.toFixed(2); syncSwatch(); $('#sValue').value = S.value; $('#sValue').nextElementSibling.textContent = S.value.toFixed(2); };
+$('#hsbVal').oninput = e => { S.value = +e.target.value; if (isScalar(S.target)) S.chVal[S.target] = S.value; $('#hsbValOut').textContent = S.value.toFixed(2); syncSwatch(); $('#sValue').value = S.value; $('#sValue').nextElementSibling.textContent = S.value.toFixed(2); };
 function openHSB() { const p = $('#hsb'); p.classList.add('open'); $('#hsbValRow').style.display = isScalar(S.target) ? 'flex' : 'none'; $('#hsbVal').value = S.value; $('#hsbValOut').textContent = S.value.toFixed(2); drawSw($('#hsbRecent'), recent); drawHSB(); }
 function closeHSB() { $('#hsb').classList.remove('open'); }
 $('#swatch').onclick = e => { e.stopPropagation(); $('#hsb').classList.contains('open') ? closeHSB() : openHSB(); };
@@ -1632,13 +1652,13 @@ const drawOp = vSlider($('#vsOp'), () => S.opacity, t => S.opacity = Math.max(.0
 // ------------------------------------------------------------------ binding pannello
 const pct = v => Math.round(v * 100) + '%';
 const ranges = { sHard: ['hard', v => Math.round(v * 100)], sSpacing: ['spacing', pct], sFlow: ['flow', pct], sRot: ['rot', v => v + '°'], sJitSize: ['jitSize', v => Math.round(v * 100)], sJitRot: ['jitRot', v => Math.round(v * 100)], sStab: ['stab', v => Math.round(v * 100)], sLazy: ['lazy', v => v + 'px'], sMinSize: ['minSize', pct], sCurvTh: ['curvTh', v => v.toFixed(2)], sValue: ['value', v => v.toFixed(2)], sEdgeW: ['edgeW', pct], sEdgeIrr: ['edgeIrr', pct], sPCurve: ['pCurve', v => v.toFixed(2)], sTaper: ['taperIn', v => v + 'px'], sGrainScale: ['grainScale', v => v.toFixed(2) + '×'], sGrainAmt: ['grainAmt', pct] };
-Object.entries(ranges).forEach(([id, [k, f]]) => { $('#' + id).oninput = e => { S[k] = +e.target.value; e.target.nextElementSibling.textContent = f(S[k]); if (k === 'value') syncSwatch(); }; });
+Object.entries(ranges).forEach(([id, [k, f]]) => { $('#' + id).oninput = e => { S[k] = +e.target.value; e.target.nextElementSibling.textContent = f(S[k]); if (k === 'value') { syncSwatch(); if (isScalar(S.target)) S.chVal[S.target] = S.value; } }; });
 const baseR = { bRough: ['rough', v => v.toFixed(2)], bMetal: ['metal', v => v.toFixed(2)] };
 Object.entries(baseR).forEach(([id, [k, f]]) => { $('#' + id).oninput = e => { S.base[k] = +e.target.value; e.target.nextElementSibling.textContent = f(S.base[k]); markDirty(k); }; });
 $('#bBump').oninput = e => { S.bump = +e.target.value; e.target.nextElementSibling.textContent = S.bump.toFixed(2); viewDirty = true; };
 $('#bEmit').oninput = e => { S.emitStr = +e.target.value; e.target.nextElementSibling.textContent = S.emitStr.toFixed(2); viewDirty = true; };
 $('#bAO').onclick = () => computeAO();
-const checks = { cFollow: 'follow', cAir: 'air', cPressSize: 'pressSize', cPressOp: 'pressOp', cPenRot: 'penRot', cOccl: 'occl', cFace: 'face', cFinger: 'finger', cAligned: 'aligned', cQuick: 'quick' };
+const checks = { cAutoPrev: 'autoPreview', cFollow: 'follow', cAir: 'air', cPressSize: 'pressSize', cPressOp: 'pressOp', cPenRot: 'penRot', cOccl: 'occl', cFace: 'face', cFinger: 'finger', cAligned: 'aligned', cQuick: 'quick' };
 Object.entries(checks).forEach(([id, k]) => { $('#' + id).onchange = e => { S[k] = e.target.checked; }; });
 $('#sStShow').oninput = e => { S.st.show = +e.target.value; e.target.nextElementSibling.textContent = pct(S.st.show); placeStencil(); };
 $('#cStOn').onchange = e => { if (!stImg) { e.target.checked = false; return toast('Carica prima un\'immagine'); } S.st.on = e.target.checked; placeStencil(); };
@@ -1650,12 +1670,17 @@ seg('segCurv', v => S.curv = +v);
 seg('segSt', v => S.st.mode = v);
 seg('segLimit', v => S.limit = v);
 $$('#segTarget button').forEach(b => b.onclick = () => {
-  const L = layers[active]; S.target = b.dataset.v;
+  const L = layers[active];
+  if (isScalar(S.target)) S.chVal[S.target] = S.value;
+  S.target = b.dataset.v;
+  if (isScalar(S.target)) { S.value = S.chVal[S.target] ?? .5; syncUI(); }
+  if (S.autoPreview) { const vm = { color: 0, rough: 2, metal: 3, height: 0, emit: 0, mask: 6 }[S.target]; S.viewCh = vm; if (S.target === 'height' || S.target === 'emit') S.lit = true; $('#selViewCh').value = String(vm); viewDirty = true; syncUI();
+    const tip = { rough: 'Rugosità: scuro = lucido, chiaro = opaco', metal: 'Metallo: bianco = metallo, nero = non metallo', height: 'Altezza: sopra 0,5 rilievo, sotto incavo (vista con Luce)', emit: 'Emissione: il colore si illumina (vista con Luce)', mask: 'Maschera: Pennello mostra, Gomma nasconde' }[S.target]; if (tip) toast(tip); }
   if (S.target !== 'mask' && L.kind === 'paint') { ensureCh(L, S.target); markDirty(S.target); }
   if (S.target !== 'mask' && L.kind === 'fill') toast('Riempimento: regola i valori nel pannello Riempimento');
   if (S.target !== 'mask' && L.kind === 'mat') toast('Materiale: regola i parametri, dipingi la maschera');
   if (S.target === 'mask' && !L.mask) { snapStruct(); ensureMask(L, true); markDirty(); }
-  if (S.target === 'height' || S.target === 'rough' || S.target === 'metal') { if (S.viewCh === 0 && S.target === 'height' && S.bump === 0) S.bump = 1; }
+  if (S.target === 'height' && S.bump === 0) S.bump = 1;
   refreshLayers(); syncTarget();
 });
 function syncTarget() {
@@ -2092,6 +2117,7 @@ function frame() {
 // ------------------------------------------------------------------ avvio
 allocTargets(2048);
 function boot(saved) {
+  $$('.ver').forEach(e => e.textContent = 'v' + VERSION);
   if (saved && typeof saved === 'object') {
     for (const k of Object.keys(S)) if (k in saved && !['st', 'texSize', 'base', 'target'].includes(k)) S[k] = saved[k];
     if (saved.st) Object.assign(S.st, saved.st, { on: false });
